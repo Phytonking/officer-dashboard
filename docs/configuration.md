@@ -247,6 +247,26 @@ reviewed immutable digest, and use the protected production promotion workflow a
 
 Cloudflared uses its documented [`TUNNEL_TOKEN_FILE`](https://developers.cloudflare.com/tunnel/reference/run-parameters/#token-file) support. Runtime restrictions use the [Compose service controls](https://docs.docker.com/reference/compose-file/services/).
 
+## `scripts/setup` at a glance
+
+`scripts/setup` runs on the Linux host, as root, from any directory; each phase runs
+`dashboard setup` from the pinned image. Every subcommand has the same shape: what it
+writes, what it never changes, and its exit codes. The sections below give the
+details. None of them deletes anything or starts or restarts a service.
+
+| Subcommand | Writes | Never changes | Exit codes |
+| --- | --- | --- | --- |
+| `check` | nothing | anything | 0 the host is ready; 1 a prerequisite is missing (the message says which) |
+| [`host`](#host-files-scriptssetup) | with `--yes`: `.env`, `dashboard.env`, `backup.env` from their templates, the `secrets/` directories and files, the backup bearer, and `prod-image.env` once | a value or secret file that exists (only `--rotate <name>` replaces a secret), an image pin, the Compose project name and tunnel subnet of an existing install, `BACKUP_AGE_RECIPIENT` | 0 done (`missing` and `conflict` lines may remain); 1 failed; 2 usage |
+| [`preview`](#setup-preview-dashboard-setup---dry-run) | nothing, locally or in Cloudflare | anything | 0 read (drift lines included); 1 the token is refused or the read failed; 2 usage |
+| [`apply`](#setup-apply-scriptssetup-apply) | in Cloudflare, only the missing pieces, after you confirm; on the host, the secrets Cloudflare hands out (`secrets/tunnel-token`, `secrets/admin/`, `secrets/backup/`), `BACKUP_SINK_URL` and the backup `*_FILE` keys, and `setup-state.json` | anything in Cloudflare that exists; the global session length and Bot Fight Mode unless you pass `--allow-org-session-write` or `--allow-bot-fight-mode-off`; a host value that is set | 0 you may start the stack; 1 stopped or not confirmed; 2 usage; 3 a line that decides who can reach the hostname is left, or a local tunnel route must be checked by hand |
+| [`discord`](#discord-setup-scriptssetup-discord) | with `--yes`: `DISCORD_CLIENT_ID`, `secrets/app/discord-client-secret` and the optional bot token; `connect`: `BOOTSTRAP_OWNER_DISCORD_ID` and the two webhook files | a value that is set (reported as a conflict); the Discord application itself | 0 done; 1 failed or refused by Discord; 2 usage |
+| [`kit`](#recovery-kit-scriptssetup-kit) | `BACKUP_AGE_RECIPIENT` only, and only while it is unset | a recipient that is set, in any spelling | 0 done; 1 refused or failed (nothing written); 2 usage; 130 interrupted |
+| [`export`](#move-to-another-machine-scriptssetup-export-and-import) | one new encrypted bundle file, mode 0600 | the install (it only reads); a file already at the bundle's path | 0 done; 1 refused or failed (no bundle kept); 2 usage |
+| [`import`](#move-to-another-machine-scriptssetup-export-and-import) | the bundle's files into this deploy directory, after the old-host check | any file that exists (a difference is a conflict, and nothing is written); it never runs `migrate` | 0 done or nothing to do; 1 refused or failed; 2 usage |
+| [`verify`](#check-the-install-scriptssetup-verify) | nothing | anything | 0 every check ok; 1 a problem; 2 usage; 3 no problem, but something could not be checked |
+| `install-units` | the two updater units under `/etc/systemd/system`, and the timer turned on only if you say yes | a unit that differs from the one it would write (reported) | 0 done; 1 refused |
+
 ## Setup preview (`dashboard setup --dry-run`)
 
 `dashboard setup --dry-run` reads your Cloudflare account and lists, for each piece
@@ -404,11 +424,22 @@ returns, a revision only a label shows) follow, one line each, under **For
 information**. A complete, healthy install prints no Needs your attention
 section. The preview prints the same lists before it asks for confirmation, and
 `--dry-run` prints them before its summary line. It says to start the
-stack only when no `drift` or `unknowable` line concerns Access or the
-hostname. It exits 0 only when every step was created and read back `ok` (or
-there was nothing to create) and no secret file is missing; 1 when it stopped,
-was not confirmed, or a secret file is missing; and 2 for a usage error
-(including `--json`, which is for `--dry-run` only). A stopped run is safe to
+stack only when no `drift` or `unknowable` line decides who can reach the
+hostname: whether the Access applications exist, their destinations and policies,
+and the tunnel, route and DNS record. A setting it reports but that may stay as it
+is (the global or an application's session length, instant authentication, the
+login methods, the 401 setting) does not hold the stack. Its exit codes:
+
+- **0**: every step was created and read back `ok` (or there was nothing to
+  create), no secret file is missing, and you may start the stack (its last line
+  is "Next: … then start the stack");
+- **1**: it stopped, was not confirmed, or a secret file is missing;
+- **2**: a usage error (including `--json`, which is for `--dry-run` only);
+- **3**: every step read back `ok`, but a line it leaves decides who can reach the
+  hostname ("Do not start the stack yet": resolve it, then run `apply` again), or
+  the tunnel runs from a local cloudflared `config.yml` that setup cannot read
+  ("Before you start the stack, … check by hand": once its ingress rules send the
+  hostname to `http://dashboard:8090`, you may start the stack). A stopped run is safe to
 start again: it reads the account first and creates no second copy.
 
 The apply token needs Edit permissions; `dashboard setup -h` prints this list:
@@ -769,6 +800,29 @@ the bundle.
 **Output** shows paths, sizes, modes, owners and counts, never a secret value or a
 file's content. The one exception is the passphrase, shown once by export.
 
+## Check the install (`scripts/setup verify`)
+
+`scripts/setup verify` checks a finished install and changes nothing. It needs no
+Cloudflare token. The launcher reads the stack's state (`docker compose ps`) and the
+access sync's saved state (`dashboard access-sync status`, run in the dashboard
+container: the database, read-only) and hands both to `dashboard setup verify`, which
+runs with the deploy directory mounted read-only.
+
+- **Writes:** nothing. It sends GET requests to the dashboard and the backup store,
+  plus the four requests `mcp-check` sends that the dashboard refuses (a call to
+  `/mcp` without a token, its preflight, a token request with a bad code, and a
+  service call without a dashboard token).
+- **Checks:** the host files (owners, modes, lines setup cannot read), the services,
+  the dashboard through its hostname with Access in front, the backup store and when
+  the last backup succeeded, `BACKUP_AGE_RECIPIENT`, the service tokens' expiry
+  dates in `setup-state.json`, the Discord credentials and first-owner setting, and
+  the access sync when it is configured (paused, held, failing, a group changed by
+  hand, or its token; the token's expiry date is shown on the Officers page).
+- **Never changes:** anything, on the host, in Cloudflare or in Discord.
+- **Exit codes:** 0 every check ok; 1 a problem; 2 usage; 3 no problem, but something
+  could not be checked. Each item under "Needs your attention" says what was found,
+  what was expected and what to do.
+
 ## Recovery kit (`scripts/setup kit`)
 
 The recovery kit is everything a restore on a new machine needs, with where each
@@ -777,7 +831,7 @@ item lives. Run it last, in a terminal on the host, after `scripts/setup apply`:
 | Command | What it does |
 | --- | --- |
 | `scripts/setup kit --age-recipient age1…` | **Recommended.** You made the age key on the recovery workstation (`age-keygen -o dashboard.agekey`), so this host never sees the private key. The kit prints a short encrypted block. On that workstation, run `age -d -i <your key file>`, paste the block, and end the input (Ctrl-D on Linux and macOS; Ctrl-Z, then Enter, on Windows). age prints a code only that key opens. The kit writes `BACKUP_AGE_RECIPIENT` once you type the code back. A wrong code writes nothing |
-| `scripts/setup kit` | Makes the age key in memory and shows the private key once, alone on its line, after you confirm the screen is private. You save that line as a file, press Enter (the screen is cleared), and paste the whole key back **from the file you saved**, hidden. Setup reads what you pasted with age's own parser: it must be the exact line an age key file holds (capital letters, nothing before or after it, not wrapped), and it must open what is encrypted to the recipient. Only then is `BACKUP_AGE_RECIPIENT` written. Anything else writes nothing, says what is wrong with the copy, and discards the key: destroy the copy you saved, then run the kit again for a new key. No terminal, or Ctrl-C, writes nothing too |
+| `scripts/setup kit` | Makes the age key in memory and shows the private key once, alone on its line, after you confirm the screen is private. You save that line as a file, press Enter (the screen is cleared), and paste the whole key back **from the file you saved**, hidden. Setup reads what you pasted with age's own parser: it must be the exact line an age key file holds (capital letters, nothing before or after it, not wrapped), and it must open what is encrypted to the recipient. Only then is `BACKUP_AGE_RECIPIENT` written. A copy that fails is refused with what is wrong with it, and you can fix the saved file and paste again, three tries in all. After the third, the kit writes nothing and discards the key: destroy the copy you saved, then run the kit again for a new key. No terminal, or Ctrl-C, writes nothing too |
 | `scripts/setup kit --only-list` | Prints what the kit holds and where each item lives, without any value. Writes nothing and makes no key |
 
 When `BACKUP_AGE_RECIPIENT` is already set, the kit never changes it and never
