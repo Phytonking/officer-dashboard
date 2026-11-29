@@ -273,6 +273,70 @@ keep it paused until each step passes):
 - [ ] Whether Cloudflare rewrites a rule the sync added (case, key order). A
   missing or changed address must pause the sync (#132).
 
+Owner take-over of emails the dashboard has no record of (this PR; test on a
+test install, with the sync paused until each step passes, and with a test email
+you control in place of anyone real):
+
+- [ ] Restore an older database on the test install so an email is in the group
+  with no record, turn that person off, and resume: the Officers page lists the
+  email under **Take over emails the dashboard has no record of**, as a turned-off
+  account's, with "Would be removed at the next pass".
+- [ ] As a director (not an owner), the list shows with no tick boxes and no
+  buttons. As a leadership account that isn't an owner, the same.
+- [ ] As an owner, take that one email over. Before typing the phrase, the
+  confirmation names it as removed at the next pass because it matches no active
+  officer, and says the removal is held (the restore changed the group behind the
+  dashboard's back). Nothing changes in Cloudflare when you confirm: check the
+  group.
+- [ ] The next pass holds the removal; **Approve these changes**; the pass after
+  removes the email from the group and (with the session permission) ends the
+  session. The audit log has `access.taken_over` with your name, and owners got one
+  alert with no email in it.
+- [ ] Take over an email an active officer holds (added by hand in Cloudflare):
+  it stays in the group, and turning that officer off later removes it as for any
+  officer (after an approval, since the hand edit changed the group).
+- [ ] Take over an email, then press **Release** before approving: it is back under
+  "not recorded" and the next pass removes nothing. After a removal, the panel says
+  to give access back with the sign-in email or an invite, and Release is gone.
+- [ ] Take over four emails that match no one at once: the confirmation says the
+  removal will be held, and it is, until an owner approves.
+- [ ] Wait more than 15 minutes with no pass, then press **Review take-over**: it is
+  refused as stale, and a fresh read follows within a minute.
+- [ ] Pause the sync: the take-over is refused, and says why.
+- [ ] Open the list, then turn someone in it on or off in another tab: confirming
+  the take-over is refused as changed.
+- [ ] The `Officers` and `Launchpad` groups are unchanged throughout, and a
+  non-email rule you added to the dashboard's group (on a test copy) is never
+  offered for take-over.
+- [ ] Take over an active officer's email, remove it by hand in Cloudflare, then
+  press Release. It is refused, and the next pass marks it removed by hand and does
+  **not** put it back.
+- [ ] Turn someone off and let the pass remove them. The take-over list does not
+  offer their email afterwards.
+- [ ] Take over **your own owner email** after a restore. The dialog says it is never
+  removed. Turn nothing off; it stays through several passes.
+- [ ] How Cloudflare stores an email rule added by hand in the dashboard UI (case,
+  key order, extra fields). Does a hand-added address show as a take-over
+  candidate, or is it opaque (the safe outcome)?
+- [ ] With a pending 24-hour hold, the Officers page loads and **Approve these
+  changes** works.
+- [ ] An unattended update with a taken-over row present, then a forced rollback to
+  the previous image. The previous image runs, treats the row as an ordinary added
+  email, and the take-over section is simply absent. Update again: the row shows as
+  taken over.
+- [ ] A taken-over removal ends the person's Cloudflare session (with the revoke
+  permission), and the `access.removed` audit row says `takenOver`.
+- [ ] With real Cloudflare latency, how soon after a `stale` refusal a fresh read
+  lands, and a second **Review take-over** succeeds.
+- [ ] Take over one email, then check the Officers page and its Cloudflare access
+  panel still load, for a director and for an owner.
+- [ ] A take-over held only by the 24-hour rule goes on its own once 24 hours have
+  passed since the earlier removal, with no approval, as the dialog says.
+- [ ] The Release window that remains: Release reads the group, then forgets the
+  record. A hand removal made in the instant between that read and the forget is not
+  seen, and the next pass adds the email back (Cloudflare offers no conditional
+  request to close this). Remove by hand **after** releasing, or turn the person off.
+
 ## 7. Export and import (#131, merged)
 
 - [ ] Export writes one encrypted file, mode 0600, and shows a generated passphrase

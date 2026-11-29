@@ -42,8 +42,10 @@ type Service struct {
 	// aborts counts passes in a row that found the group changed just before the write (runMu).
 	aborts int
 
-	mu        sync.Mutex
-	last      *Plan
+	mu   sync.Mutex
+	last *Plan
+	// lastGroup is the group as that pass read it: what a take-over is checked against.
+	lastGroup *Group
 	lastAt    time.Time
 	retryAt   time.Time
 	token     *TokenInfo
@@ -252,7 +254,7 @@ func (s *Service) pass(ctx context.Context) (int64, bool, error) {
 	in := InputFrom(snap, s.cfg.GroupID, g, nowMs)
 	plan := Build(in)
 	s.mu.Lock()
-	s.last, s.lastAt = plan, now
+	s.last, s.lastGroup, s.lastAt = plan, g, now
 	s.mu.Unlock()
 	approval := boundApproval(st)
 	add, remove, held := plan.Decide(approval)
@@ -399,6 +401,7 @@ func (s *Service) pass(ctx context.Context) (int64, bool, error) {
 		return gen, false, s.failed(ctx, "read", err)
 	}
 	if now2.Fingerprint() != g.Fingerprint() {
+		s.forgetRead() // the planning read is known stale now (review R2-7)
 		s.aborts++
 		if s.aborts >= maxAborts {
 			// Something keeps changing the group (a second server on it?): count it as a failure
@@ -410,6 +413,9 @@ func (s *Service) pass(ctx context.Context) (int64, bool, error) {
 		s.Log.Warn("access sync: the group changed while planning; nothing written, planning again", "aborts", s.aborts)
 		return gen, true, nil
 	}
+	// From here the group may differ from the planning read: forget it, so a take-over waits for
+	// a read after this write (review F-2). A verified write puts the read-back in its place.
+	s.forgetRead()
 	if err := s.Client.PutGroup(ctx, g.WithInclude(rules)); err != nil {
 		return gen, false, s.failed(ctx, "write", err)
 	}
@@ -459,12 +465,22 @@ func (s *Service) pass(ctx context.Context) (int64, bool, error) {
 	if err := s.step("recorded"); err != nil {
 		return gen, false, err
 	}
+	s.mu.Lock()
+	s.lastGroup, s.lastAt = after, now
+	s.mu.Unlock()
 	s.alertQuick(ctx, quickRemovals)
 	if err := s.succeeded(ctx, st); err != nil {
 		return gen, false, err
 	}
 	s.revokes(ctx, in.Wanted)
 	return gen, len(held) > 0, nil
+}
+
+// forgetRead drops the last read of the group that a take-over is checked against.
+func (s *Service) forgetRead() {
+	s.mu.Lock()
+	s.lastGroup = nil
+	s.mu.Unlock()
 }
 
 // addedEntry is the access.added audit detail, the same on the normal and the recovery path:
@@ -498,6 +514,9 @@ func (s *Service) removed(ctx context.Context, w *store.Queries, email string, m
 	}
 	if account {
 		entry["account"] = true
+	}
+	if m.TakenOverAt != nil {
+		entry["takenOver"] = true
 	}
 	quick := m.AddedAt != nil && now-*m.AddedAt < QuickRemoval.Milliseconds()
 	if quick {

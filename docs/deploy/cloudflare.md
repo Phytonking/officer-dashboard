@@ -391,9 +391,10 @@ How it stays safe:
   counts at least four emails: with one to three people, turning one off goes through on its
   own, but a second within 24 hours, or emptying the group, waits for an owner.
 - An email in the group that the dashboard didn't record (for example after a database restore)
-  is never removed by the dashboard. The Officers page lists it under **Still in the group, not
-  managed by the dashboard**, marks the person **Still in Cloudflare: remove by hand**, and sends
-  an alert: remove it in Cloudflare yourself.
+  is never removed by the dashboard on its own. The Officers page lists it under **Still in the
+  group, not managed by the dashboard**, marks the person **Still in Cloudflare: remove by hand**,
+  and sends an alert: remove it in Cloudflare yourself, or an owner can
+  [take it over](#take-over-emails-after-a-restore).
 - Every write is read back. Anything unexpected **pauses** the sync and sends an alert; it never
   writes a second time to fix a surprise.
 - Someone you remove from the group by hand stays removed and is flagged on the Officers page. A
@@ -496,6 +497,69 @@ The first pass after you turn it on is a preview. As an owner, open **Cloudflare
 Officers page, check who it would add (emails from invites, and addresses that look like another
 person's alias, are marked), and press **Start syncing**. While the sync is on, inviting someone
 needs their sign-in email.
+
+### Take over emails after a restore
+
+A database restore, including the updater's own automatic rollback after a failed update, can
+leave emails in the dashboard's group that the restored database has no record of. The dashboard
+never removes those on its own, so someone turned off since keeps their place in the group. An
+owner can hand such emails back to the dashboard instead of removing them in Cloudflare by hand.
+
+**Don't take over anyone you added to this group by hand on purpose.** Once taken over, the
+dashboard removes an email when it matches no active officer: that is the point.
+
+1. As an owner, open **Cloudflare access** on the Officers page. **Take over emails the dashboard
+   has no record of** lists every plain email in the group that it doesn't record, as of the
+   sync's last read of the group (or the read-back of its own last write), with who it belongs to
+   (an active officer, a pending invite, someone turned off, or no one) and what would happen to
+   it. The list shows whatever its age; only taking over is refused when it is old (below).
+2. Tick each email you mean, by name (at most 10 at a time; there is no "select all"), and press
+   **Review take-over**.
+3. The confirmation spells out what happens next: which emails stay (an active officer's or a
+   live invite's: managed by the dashboard from then on, and removed once they no longer belong),
+   which **will be removed from Cloudflare at the next pass because they match no active
+   officer** (and their sessions ended if the token allows it), whether that removal is held for
+   now, and which are owners' emails (active or not), which are taken over but never removed while
+   they are owners. Type the phrase it asks for, such as `take over 2`. If what it said no
+   longer holds when you confirm (a hold has lapsed or now applies, or the list changed), the
+   take-over is refused and asks you to look again.
+
+What the take-over does and doesn't do:
+
+- It changes nothing in Cloudflare. It records the emails as the dashboard's own; the sync's next
+  pass acts on them with every usual check. A removal counts toward the hold like an officer's:
+  more than 3 at once or within 24 hours, or over a quarter of the dashboard's emails, is held.
+  A held removal waits while the hold's reason applies: one held by the 24-hour rule goes on its
+  own as soon as fewer removals fall within the last 24 hours, at the latest 24 hours after the
+  most recent one, which can be within hours (sooner still if an owner presses **Approve these
+  changes**); one held because the group was edited outside the dashboard or the database was
+  restored waits for **Approve these changes**. Release it now if you're not sure. It never removes an owner's email while they are an owner.
+- It only offers plain email rules from the dashboard's own group, as the sync last read it (after
+  its own last write). Taking over is refused while the sync is paused, not started or failing,
+  and when that read is more than 15 minutes old; only that last refusal asks the sync for a fresh
+  read, so look again in a minute. If the list changed since you looked (someone new in the group,
+  or someone in the list turned on or off), it refuses and asks you to look again.
+- It never touches `Officers`, `Launchpad` or any other group, or a rule that isn't a plain email.
+  Only an owner can do it, in the browser: not a director, not an agent, not a service token.
+- Every take-over is in the audit log (`access.taken_over`, with the owner, each email and what it
+  leads to), and owners get an alert with the counts (no email in it). The panel shows each
+  taken-over email as **Taken over by** the owner.
+
+**Undo.** Until a pass starts removing an email, an owner can press
+**Release** beside it: it goes back to "not recorded" and the dashboard leaves it alone again.
+
+- For an email someone still holds, Release first reads the group in Cloudflare. If someone has
+  removed the email there by hand since, Release is refused and the email stays out: the next
+  pass marks it removed by hand. While the sync is paused, or waiting after a failed or limited
+  call to Cloudflare, such a Release is refused: resume first, or try again later. An email nobody
+  holds can be released at any time. A hand removal made in the instant between that read and
+  the release is not seen.
+- If the dashboard has since recorded the email as its own (it added it again, or confirmed it in
+  the group after a pass stopped part-way), it can't be released: turn the person off or clear
+  their sign-in email to take access away.
+- Once an email is removed, there is nothing to release: give the person access again by setting
+  their Cloudflare sign-in email on the Officers page (turning them back on, if they were turned
+  off), or by sending an invite with it.
 
 ### Pause, roll the token, turn it off
 
