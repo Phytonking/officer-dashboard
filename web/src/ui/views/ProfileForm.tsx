@@ -3,6 +3,7 @@ import type { Ref } from 'preact';
 import { api, ApiCallError, fieldErrors } from '../../lib/api/client';
 import type { MyProfile, ProfileResponse, ProfileUpsertRequest } from '../../lib/contracts';
 import { isEmail, isGradMonth, isLinkedIn, PROFILE_MAX } from '../../lib/profileRules';
+import { OWN_SIGN_IN_EMAIL_NOTE, OWN_SIGN_IN_EMAIL_UNSET } from '../../lib/accessEmail';
 import { sameTeamIds, teamNames, TeamPicker, focusTeamPicker } from '../components/TeamPicker';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -14,7 +15,11 @@ type Values = Record<
   string
 >;
 
-function initial(p: MyProfile | null): Values {
+/**
+ * The emails live on the account, so they are known before the first save: an invite
+ * carries them, and onboarding shows them instead of asking again.
+ */
+function initial(p: MyProfile | null, emails?: ProfileResponse['emails']): Values {
   const [m, d] = (p?.birthday ?? '').split('-');
   return {
     phone: p?.phone ?? '',
@@ -22,8 +27,8 @@ function initial(p: MyProfile | null): Values {
     day: d ?? '',
     preferredName: p?.preferredName ?? '',
     pronouns: p?.pronouns ?? '',
-    personalEmail: p?.personalEmail ?? '',
-    schoolEmail: p?.schoolEmail ?? '',
+    personalEmail: emails?.personalEmail ?? p?.personalEmail ?? '',
+    schoolEmail: emails?.schoolEmail ?? p?.schoolEmail ?? '',
     gradDate: p?.gradDate ?? '',
     title: p?.title ?? '',
     linkedin: p?.linkedin ?? '',
@@ -90,13 +95,17 @@ export function ProfileForm({
   /** Leadership and owners may put themselves on a team that handles design requests. */
   canPickDesign?: boolean;
 }) {
-  const [v, setV] = useState<Values>(() => initial(data.profile));
-  const savedValues = useRef<Values>(initial(data.profile));
+  const [v, setV] = useState<Values>(() => initial(data.profile, data.emails));
+  const savedValues = useRef<Values>(initial(data.profile, data.emails));
+  // Whichever email is their sign-in email is shown read-only: only an admin changes it.
+  // It stays read-only while they have none yet: an admin, not the person, sets it.
+  const lockedEmail: 'schoolEmail' | 'personalEmail' | null = data.emails?.locked === 'personal' ? 'personalEmail' : data.emails ? 'schoolEmail' : null;
+  const lockNote = data.emails?.signInUses ? OWN_SIGN_IN_EMAIL_NOTE : OWN_SIGN_IN_EMAIL_UNSET;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(() => OPTIONAL.some((k) => !!initial(data.profile)[k]));
+  const [moreOpen, setMoreOpen] = useState(() => OPTIONAL.some((k) => !!initial(data.profile, data.emails)[k]));
   const form = useRef<HTMLFormElement>(null);
   const needsSubteam = !data.subteamLocked;
   const startTeams = () => (data.profile?.subteams.length ? data.profile.subteams : data.defaultSubteams).map((t) => t.id);
@@ -134,8 +143,9 @@ export function ProfileForm({
       birthday: `${pad(+v.month)}-${pad(+v.day)}`,
       preferredName: opt(v.preferredName),
       pronouns: opt(v.pronouns),
-      personalEmail: opt(v.personalEmail),
-      schoolEmail: opt(v.schoolEmail),
+      // The locked one is left out, which keeps it.
+      ...(lockedEmail === 'personalEmail' ? {} : { personalEmail: opt(v.personalEmail) }),
+      ...(lockedEmail === 'schoolEmail' ? {} : { schoolEmail: opt(v.schoolEmail) }),
       gradDate: opt(v.gradDate),
       title: opt(v.title),
       linkedin: opt(v.linkedin),
@@ -178,15 +188,35 @@ export function ProfileForm({
         {errors[id]}
       </p>
     ) : null;
-  const text = (id: keyof Values, label: string, type = 'text', auto = 'off') => (
-    <div class="field">
-      <label class="field-label" for={`pf-${id}`}>
-        {label}
-      </label>
-      <input class="input" id={`pf-${id}`} type={type as "text"} autocomplete={auto} maxLength={MAX[id]} value={v[id]} onInput={set(id)} {...desc(id)} />
-      {err(id)}
-    </div>
-  );
+  const text = (id: keyof Values, label: string, type = 'text', auto = 'off') => {
+    const locked = id === lockedEmail;
+    return (
+      <div class="field">
+        <label class="field-label" for={`pf-${id}`}>
+          {label}
+        </label>
+        <input
+          class="input"
+          id={`pf-${id}`}
+          type={type as 'text'}
+          autocomplete={auto}
+          maxLength={MAX[id]}
+          value={v[id]}
+          readOnly={locked}
+          aria-readonly={locked ? 'true' : undefined}
+          onInput={set(id)}
+          {...desc(id, locked)}
+          {...(locked ? { 'data-sign-in-email-locked': '' } : {})}
+        />
+        {locked && (
+          <p class="field-hint" id={`pf-${id}-hint`}>
+            {lockNote}
+          </p>
+        )}
+        {err(id)}
+      </div>
+    );
+  };
   const errorCount = Object.keys(errors).length;
   const maxDay = v.month ? DAYS_IN[+v.month - 1]! : 31;
 

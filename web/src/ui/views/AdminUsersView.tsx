@@ -4,7 +4,7 @@ import { AdminUserCreateRequest, type AdminUser } from '../../lib/contracts';
 import type { Role } from '../../lib/domain';
 import { api, fieldErrors } from '../../lib/api/client';
 import { useApi } from '../../lib/api/useApi';
-import { ACCESS_EMAIL_LABEL, accessEmailHint, normalizeAccessEmail } from '../../lib/accessEmail';
+import { PERSONAL_EMAIL_LABEL, SCHOOL_EMAIL_HELP, SCHOOL_EMAIL_LABEL, normalizeAccessEmail } from '../../lib/accessEmail';
 import { ROLE_HUE } from '../../lib/colors';
 import { fmtDateTime, relative } from '../../lib/format';
 import { Drawer } from '../components/Drawer';
@@ -27,7 +27,6 @@ const ROLE_OPTIONS = [
 export default function AdminUsersView({ meId, isOwner, canChangeRoles, adding, onCloseAdd }: { isOwner: boolean; meId: string; canChangeRoles: boolean; adding: boolean; onCloseAdd: () => void }) {
   const state = useApi('adminUsers');
   const sync = useApi('accessSyncStatus');
-  const syncOn = sync.status === 'ready' && sync.data.configured;
   const [notice, setNotice] = useState<{ tone: 'positive' | 'negative'; text: string; n: number; carried?: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [q, setQ] = useState('');
@@ -70,7 +69,7 @@ export default function AdminUsersView({ meId, isOwner, canChangeRoles, adding, 
           {notice.text}
           {notice.carried && (
             <span data-access-email-carried>
-              {' '}Their Cloudflare sign-in email, {notice.carried}, came from their expired invite. Change it from their page in the directory if it’s wrong.
+              {' '}Their school email, {notice.carried}, came from their expired invite. Change it from their page in the directory if it’s wrong.
             </span>
           )}
         </Notice>
@@ -98,13 +97,21 @@ export default function AdminUsersView({ meId, isOwner, canChangeRoles, adding, 
       <Drawer id="add-officer" open={adding} onClose={onCloseAdd} title="add an officer">
         <AddUser
           canChangeRoles={canChangeRoles}
-          syncOn={syncOn}
           onCancel={onCloseAdd}
           onAdded={(u, typedAccess) => {
             if (state.status === 'ready') state.set({ users: [...state.data.users, u] });
             // The server keeps an expired invite's email when the form left the field empty.
-            const carried = !typedAccess && u.accessEmail ? u.accessEmail : undefined;
-            setNotice({ tone: 'positive', text: `${u.name} can now sign in with Discord. They’ll set up their profile first.`, n: Date.now(), carried });
+            const carried = !typedAccess && u.schoolEmail ? u.schoolEmail : undefined;
+            // Whether Cloudflare will send them a code yet depends on the sign-in list sync.
+            const s = sync.status === 'ready' ? sync.data : null;
+            const code = !s?.configured
+              ? ' The dashboard isn’t managing the Cloudflare sign-in list on this server, so they will not get a sign-in code until you add their school email to the Officers group in Cloudflare by hand.'
+              : !s.started
+                ? ' They will not get a sign-in code until an owner approves the first sync of the sign-in list (Officers page, Cloudflare access).'
+                : s.paused
+                  ? ' They will not get a sign-in code until an owner resumes the sign-in list sync.'
+                  : '';
+            setNotice({ tone: 'positive', text: `${u.name} can now sign in with Discord. They’ll set up their profile first.${code}`, n: Date.now(), carried });
             onCloseAdd();
           }}
         />
@@ -275,8 +282,8 @@ function UserList({
   );
 }
 
-function AddUser({ onAdded, onCancel, canChangeRoles, syncOn }: { canChangeRoles: boolean; syncOn: boolean; onAdded: (u: AdminUser, typedAccess: boolean) => void; onCancel: () => void }) {
-  const empty = { discordId: '', name: '', subteamIds: [] as string[], role: 'officer' as Role, title: '', email: '', accessEmail: '' };
+function AddUser({ onAdded, onCancel, canChangeRoles }: { canChangeRoles: boolean; onAdded: (u: AdminUser, typedAccess: boolean) => void; onCancel: () => void }) {
+  const empty = { discordId: '', name: '', subteamIds: [] as string[], role: 'officer' as Role, title: '', email: '', schoolEmail: '', personalEmail: '' };
   const lookups = useApi('lookups');
   const subteams = lookups.status === 'ready' ? lookups.data.subteams : [];
   const [f, setF] = useState(empty);
@@ -301,26 +308,32 @@ function AddUser({ onAdded, onCancel, canChangeRoles, syncOn }: { canChangeRoles
           role: f.role,
           title: f.title.trim() || null,
           email: f.email.trim() || null,
-          // Left out when empty, so an expired invite's email for this Discord ID carries over.
-          ...(normalizeAccessEmail(f.accessEmail) ? { accessEmail: normalizeAccessEmail(f.accessEmail) } : {}),
+          // Required. Left out when empty: the server then keeps an expired invite's emails for
+          // this Discord ID, and refuses (a field error below) when there is none to keep.
+          ...(normalizeAccessEmail(f.schoolEmail) ? { schoolEmail: normalizeAccessEmail(f.schoolEmail) } : {}),
+          ...(normalizeAccessEmail(f.personalEmail) ? { personalEmail: normalizeAccessEmail(f.personalEmail) } : {}),
         });
         if (!parsed.success) {
           const fe = flattenError(parsed.error).fieldErrors as Record<string, string[] | undefined>;
-          const next = Object.fromEntries(Object.entries(fe).map(([k, v]) => [k, k === 'name' ? 'Enter their name.' : k === 'email' || k === 'accessEmail' ? 'That is not an email address.' : k === 'subteamIds' ? 'Choose at least one team.' : v![0]!]));
+          const next = Object.fromEntries(Object.entries(fe).map(([k, v]) => [k, k === 'name' ? 'Enter their name.' : k === 'email' || k === 'schoolEmail' || k === 'personalEmail' ? 'That is not an email address.' : k === 'subteamIds' ? 'Choose at least one team.' : v![0]!]));
           setErrors(next);
-          const first = ['discordId', 'name', 'subteamIds', 'title', 'email', 'accessEmail'].find((k) => next[k]);
+          const first = ['discordId', 'name', 'subteamIds', 'title', 'email', 'schoolEmail', 'personalEmail'].find((k) => next[k]);
           if (first === 'subteamIds') focusTeamPicker('au-subteam');
-          else if (first) document.getElementById(`au-${first === 'discordId' ? 'discord' : first === 'accessEmail' ? 'access' : first}`)?.focus();
+          else if (first) document.getElementById(`au-${first === 'discordId' ? 'discord' : first === 'schoolEmail' ? 'school' : first === 'personalEmail' ? 'personal' : first}`)?.focus();
           return;
         }
         setErrors({});
         setBusy(true);
         try {
           const { user } = await api('adminUserCreate', { body: parsed.data });
-          onAdded(user, !!normalizeAccessEmail(f.accessEmail));
+          onAdded(user, !!normalizeAccessEmail(f.schoolEmail));
           setF(empty);
         } catch (err) {
-          setErrors(fieldErrors(err));
+          const fe = fieldErrors(err);
+          if (fe.accessEmail && !fe.schoolEmail) fe.schoolEmail = fe.accessEmail;
+          setErrors(fe);
+          if (fe.schoolEmail) document.getElementById('au-school')?.focus();
+          else if (fe.personalEmail) document.getElementById('au-personal')?.focus();
           setError(errorMessage(err));
         } finally {
           setBusy(false);
@@ -348,16 +361,12 @@ function AddUser({ onAdded, onCancel, canChangeRoles, syncOn }: { canChangeRoles
       <Field id="au-email" label="email" optional error={errors.email}>
         <input class="input" type="email" autoComplete="off" {...describe('au-email', errors.email)} value={f.email} onInput={(e) => set('email', e.currentTarget.value)} />
       </Field>
-      <Field id="au-access" label={ACCESS_EMAIL_LABEL} optional error={errors.accessEmail} hint={accessEmailHint(syncOn)}>
-        <input class="input" type="email" autoComplete="off" {...describe('au-access', errors.accessEmail, true)} value={f.accessEmail} onInput={(e) => set('accessEmail', e.currentTarget.value)} data-access-email />
+      <Field id="au-school" label={<>{SCHOOL_EMAIL_LABEL} <span class="field-optional">(required)</span></>} error={errors.schoolEmail} hint={SCHOOL_EMAIL_HELP}>
+        <input class="input" type="email" required aria-required="true" autoComplete="off" {...describe('au-school', errors.schoolEmail, true)} value={f.schoolEmail} onInput={(e) => set('schoolEmail', e.currentTarget.value)} data-school-email />
       </Field>
-      {f.email.trim() !== '' && f.accessEmail.trim().toLowerCase() !== f.email.trim().toLowerCase() && (
-        <div class="action-row">
-          <button type="button" class="btn btn--small" onClick={() => set('accessEmail', f.email.trim())} data-access-email-copy>
-            Use the email above for the Cloudflare sign-in
-          </button>
-        </div>
-      )}
+      <Field id="au-personal" label={PERSONAL_EMAIL_LABEL} optional error={errors.personalEmail}>
+        <input class="input" type="email" autoComplete="off" {...describe('au-personal', errors.personalEmail)} value={f.personalEmail} onInput={(e) => set('personalEmail', e.currentTarget.value)} data-personal-email />
+      </Field>
       <fieldset class="fieldset">
         <legend class="field-label">role</legend>
         <div class="choice-row choice-row--compact">

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +41,7 @@ func TestAccessEmailOnAddAccountAndEdit(t *testing.T) {
 		t.Errorf("user.created audit lacks the access email: %s", after)
 	}
 
-	// Set, change and clear it on an existing officer.
+	// Set and change it on an existing officer; an active person's can never be emptied.
 	set := e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"accessEmail": "priya.shah@example.org"}, e.director()))
 	if set.str("user", "accessEmail") != "priya.shah@example.org" {
 		t.Fatalf("patch: %s", set.Raw)
@@ -49,12 +51,16 @@ func TestAccessEmailOnAddAccountAndEdit(t *testing.T) {
 	if !strings.Contains(beforeJSON, `"accessEmail":null`) || !strings.Contains(afterJSON, `"accessEmail":"priya.shah@example.org"`) {
 		t.Errorf("user.updated audit doesn't show the change: %s", audit)
 	}
-	cleared := e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"accessEmail": nil}, e.director()))
-	if cleared.at("user", "accessEmail") != nil {
-		t.Fatalf("clear: %s", cleared.Raw)
+	for name, empty := range map[string]any{"null": nil, "an empty string": "", "spaces": "   "} {
+		r := e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"accessEmail": empty}, e.director())
+		if r.Status != 400 || !strings.Contains(string(r.Raw), "accessEmail") {
+			t.Errorf("clearing with %s → %d %s, want a 400 on accessEmail", name, r.Status, r.Raw)
+		}
+	}
+	if got := e.scalar(`SELECT access_email FROM users WHERE id='user-priya'`); got != "priya.shah@example.org" {
+		t.Fatalf("a refused clear changed the email to %v", got)
 	}
 	// Patching something else leaves it alone, and so does the calendar email: neither fills the other in.
-	e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"accessEmail": "priya.shah@example.org"}, e.director()))
 	e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"title": "VP Events", "email": "p@example.org"}, e.director()))
 	if got := e.scalar(`SELECT access_email FROM users WHERE id='user-priya'`); got != "priya.shah@example.org" {
 		t.Fatalf("access email after an unrelated edit = %v", got)
@@ -98,11 +104,12 @@ func TestAccessEmailOfDirectorsLeadershipAndOwners(t *testing.T) {
 	refused(t, "director edits leadership", e.do("PATCH", "/api/admin/users/user-leadership", map[string]any{"accessEmail": "sam@example.org"}, e.director()), "Requires leadership role")
 	e.mustOK(e.do("PATCH", "/api/admin/users/user-director", body, e.as("user-leadership")))
 	// Only an owner changes an owner's. user-leadership is the seeded owner.
-	lead := e.mustOK(e.post("/api/admin/users", map[string]any{"discordId": "100000000000000904", "name": "Lee Kim", "subteamId": "team-events", "role": "leadership"}, e.as("user-leadership")))
+	lead := e.mustOK(e.post("/api/admin/users", map[string]any{"discordId": "100000000000000904", "name": "Lee Kim", "subteamId": "team-events", "role": "leadership", "accessEmail": "lee.kim@example.org"}, e.as("user-leadership")))
 	onboard(e, lead.str("user", "id"))
 	other := e.as(lead.str("user", "id"))
-	// Non-owner leadership may set leadership's (their own included) but not an owner's.
-	e.mustOK(e.do("PATCH", "/api/admin/users/"+lead.str("user", "id"), map[string]any{"accessEmail": "lee@example.org"}, other))
+	// Non-owner leadership may set other leadership's, never their own (re-review N3), and
+	// not an owner's.
+	refused(t, "leadership edits own", e.do("PATCH", "/api/admin/users/"+lead.str("user", "id"), map[string]any{"accessEmail": "lee@example.org"}, other), "your own sign-in email")
 	e.mustOK(e.do("PATCH", "/api/admin/users/user-director", map[string]any{"accessEmail": "jordan.lee@example.org"}, other))
 	refused(t, "leadership edits owner", e.do("PATCH", "/api/admin/users/user-leadership", map[string]any{"accessEmail": "sam@example.org"}, other), "Requires dashboard owner")
 	e.mustOK(e.do("PATCH", "/api/admin/users/user-leadership", map[string]any{"accessEmail": "sam@example.org"}, e.as("user-leadership")))
@@ -140,15 +147,25 @@ func TestAccessEmailOnInvitesCarriesOverAtSignIn(t *testing.T) {
 	}
 	e.mustOK(e.do("PATCH", "/api/invites/"+id, map[string]any{"name": "Alex Chen"}, e.director()))
 	// A re-invite without the field keeps the email; with it, replaces it.
-	re := e.mustOK(e.post("/api/invites", inviteBody("link"), e.director()))
+	noEmail := inviteBody("link")
+	delete(noEmail, "accessEmail")
+	re := e.mustOK(e.post("/api/invites", noEmail, e.director()))
 	if re.str("invite", "accessEmail") != "alex.chen@example.org" {
 		t.Fatalf("re-invite dropped the email: %s", re.Raw)
 	}
-	// An explicit null is a deliberate clear (the UI sends it only from "Edit invite details").
-	cleared := inviteBody("link")
-	cleared["accessEmail"] = nil
-	if re = e.mustOK(e.post("/api/invites", cleared, e.director())); re.at("invite", "accessEmail") != nil {
-		t.Fatalf("re-invite with null kept the email: %s", re.Raw)
+	// An invite's email is changed, never removed: a null is refused on re-invite and on edit.
+	noEmail["accessEmail"] = nil
+	for what, r := range map[string]reply{
+		"re-invite with null": e.post("/api/invites", noEmail, e.director()),
+		"edit to null":        e.do("PATCH", "/api/invites/"+id, map[string]any{"accessEmail": nil}, e.director()),
+		"edit to empty":       e.do("PATCH", "/api/invites/"+id, map[string]any{"accessEmail": " "}, e.director()),
+	} {
+		if r.Status != 400 || !strings.Contains(string(r.Raw), "accessEmail") {
+			t.Errorf("%s → %d %s, want a 400 on accessEmail", what, r.Status, r.Raw)
+		}
+	}
+	if got := e.scalar(`SELECT access_email FROM invites WHERE id=?`, id); got != "alex.chen@example.org" {
+		t.Fatalf("a refused clear changed the invite's email to %v", got)
 	}
 	re = e.mustOK(e.post("/api/invites", inviteWithEmail("link", "alex@example.org"), e.director()))
 	if re.str("invite", "accessEmail") != "alex@example.org" {
@@ -208,12 +225,15 @@ func TestAccessEmailInviteClashes(t *testing.T) {
 }
 
 // TestAccessEmailNeverReachesOfficersOrAgents walks every read surface that carries
-// officer or user data. Directors see it on the Officers page; nothing else does.
+// officer or user data. The sign-in email is one of the person's own two emails, which
+// officers see in the directory as before; what stays with directors in the browser is
+// which of the two it is (accessEmail, signInUses) and the sign-in state. A person sees
+// which of their own is theirs, in their own profile, so they know which one is locked.
 func TestAccessEmailNeverReachesOfficersOrAgents(t *testing.T) {
 	e := newEnv(t)
 	const secret = "zz-access-only@example.org" // appears nowhere else in the seed
-	e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"accessEmail": secret}, e.director()))
-	e.mustOK(e.do("PATCH", "/api/admin/users/user-marcus", map[string]any{"accessEmail": "zz-marcus@example.org"}, e.director()))
+	e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"schoolEmail": "priya@school.edu", "personalEmail": secret, "usePersonalEmail": true}, e.director()))
+	e.mustOK(e.do("PATCH", "/api/admin/users/user-marcus", map[string]any{"schoolEmail": "zz-marcus@example.org"}, e.director()))
 
 	// Directors in the browser: the Officers list and drawer carry it.
 	dir := e.mustOK(e.get("/api/officers", e.director()))
@@ -226,14 +246,14 @@ func TestAccessEmailNeverReachesOfficersOrAgents(t *testing.T) {
 
 	leaks := func(label string, raw []byte) {
 		t.Helper()
-		if strings.Contains(string(raw), "accessEmail") || strings.Contains(string(raw), "zz-") {
-			t.Errorf("%s exposes an access email: %s", label, raw)
+		if strings.Contains(string(raw), "accessEmail") || strings.Contains(string(raw), "signInUses") || strings.Contains(string(raw), `"access":`) {
+			t.Errorf("%s exposes which email is the sign-in email: %s", label, raw)
 		}
 	}
 	// Officers, about others and about themselves (user-priya is the officer actor).
 	off := e.officer()
 	for _, path := range []string{"/api/officers", "/api/officers/user-priya", "/api/officers/user-marcus", "/api/officers/user-priya/activity",
-		"/api/me", "/api/me/profile", "/api/search?q=zz-", "/api/search?q=Priya", "/api/members", "/api/members/export"} {
+		"/api/me", "/api/search?q=zz-", "/api/search?q=Priya", "/api/members", "/api/members/export"} {
 		r := e.get(path, off)
 		leaks("officer GET "+path, r.Raw)
 	}
@@ -242,9 +262,16 @@ func TestAccessEmailNeverReachesOfficersOrAgents(t *testing.T) {
 		refused(t, "officer GET "+path, r, "director role")
 		leaks("officer GET "+path, r.Raw)
 	}
-	// The officer's own profile save and an officer-reachable write echo nothing either.
+	// Their own profile says which of their emails is the sign-in one, and nothing about the
+	// sync. An accessEmail sent with a profile save is ignored.
+	own := e.mustOK(e.get("/api/me/profile", off))
+	if own.str("emails", "signInUses") != "personal" || strings.Contains(string(own.Raw), "accessEmail") {
+		t.Errorf("officer's own profile: %s", own.Raw)
+	}
 	p := e.do("PUT", "/api/me/profile", map[string]any{"phone": "+1 206 555 0100", "birthday": "01-15", "accessEmail": "mine@example.org"}, off)
-	leaks("officer PUT /api/me/profile", p.Raw)
+	if strings.Contains(string(p.Raw), "accessEmail") {
+		t.Errorf("officer PUT /api/me/profile echoes accessEmail: %s", p.Raw)
+	}
 	if got := e.scalar(`SELECT access_email FROM users WHERE id='user-priya'`); got != secret {
 		t.Errorf("the profile save changed the access email to %v", got)
 	}
@@ -279,7 +306,8 @@ func TestAccessEmailNeverReachesOfficersOrAgents(t *testing.T) {
 }
 
 // Adding an account for a Discord ID whose invite expired keeps the email a director typed
-// on that invite, unless the request sets one itself (a value, or null for none).
+// on that invite, unless the request sets one itself. A null is refused: nobody is added
+// without a sign-in email.
 func TestAccessEmailAddAccountOverExpiredInvite(t *testing.T) {
 	e := newEnv(t)
 	expire := func(discordID, email string) {
@@ -311,7 +339,33 @@ func TestAccessEmailAddAccountOverExpiredInvite(t *testing.T) {
 	}
 
 	expire("100000000000000913", "mo@example.org")
-	if got := add("100000000000000913", map[string]any{"accessEmail": nil}).at("user", "accessEmail"); got != nil {
-		t.Errorf("an explicit null still carried the invite's email: %v", got)
+	r := e.post("/api/admin/users", map[string]any{"discordId": "100000000000000913", "name": "Kim Lee", "subteamId": "team-events", "accessEmail": nil}, e.director())
+	if r.Status != 400 || !strings.Contains(string(r.Raw), "accessEmail") {
+		t.Errorf("an explicit null over an expired invite → %d %s, want a 400 on accessEmail", r.Status, r.Raw)
+	}
+	if n := e.scalar(`SELECT count(*) FROM users WHERE discord_id='100000000000000913'`).(int64); n != 0 {
+		t.Errorf("the refused request still made %d account(s)", n)
+	}
+}
+
+// The sync keeps an owner's former sign-in email (accesssync.InputFrom). It learns the
+// former address from the user.updated audit row this handler writes, so the two must agree.
+func TestAnOwnersFormerSignInEmailIsRecordedForTheSync(t *testing.T) {
+	e := newEnv(t)
+	owner := e.as("user-leadership")
+	e.mustOK(e.do("PATCH", "/api/admin/users/user-leadership", map[string]any{"accessEmail": "sam@example.org"}, owner))
+	e.mustOK(e.do("PATCH", "/api/admin/users/user-leadership", map[string]any{"accessEmail": "sam.new@example.org"}, owner))
+	e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"accessEmail": "priya@example.org"}, e.director()))
+	e.mustOK(e.do("PATCH", "/api/admin/users/user-priya", map[string]any{"accessEmail": "priya.new@example.org"}, e.director()))
+	var snap *store.AccessSnapshot
+	if err := e.db.ReadTx(context.Background(), func(q *store.Queries) (err error) {
+		snap, err = q.AccessSnapshot(context.Background(), 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Every address the owner has had (the current one included); never a non-owner's.
+	if !slices.Equal(snap.FormerOwnerEmails, []string{"sam.new@example.org", "sam@example.org"}) {
+		t.Fatalf("former owner emails = %v, want the owner's addresses only", snap.FormerOwnerEmails)
 	}
 }

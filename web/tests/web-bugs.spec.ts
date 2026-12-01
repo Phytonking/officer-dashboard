@@ -372,7 +372,7 @@ test('M-065: closing a pending purchase form with Cancel or Escape never reopens
   }
 });
 test('M-067: an invite reissue disables every action for that invite until completion', async ({ page }) => {
-  const invite = { id: 'i', name: 'Invitee', discordId: '900000000000000001', subteams: [lookups.subteams[0]], invitedBy: me, method: 'link', status: 'pending', dmSentAt: null, dmError: null, createdAt: new Date().toISOString(), expiresAt: null, acceptedAt: null, onboardedAt: null, userId: null };
+  const invite = { id: 'i', name: 'Invitee', discordId: '900000000000000001', subteams: [lookups.subteams[0]], invitedBy: me, method: 'link', status: 'pending', dmSentAt: null, dmError: null, createdAt: new Date().toISOString(), expiresAt: null, acceptedAt: null, onboardedAt: null, userId: null, schoolEmail: 'invitee@school.example', personalEmail: null, usePersonalEmail: false, accessEmail: 'invitee@school.example' };
   const hold = gate(); let writes = 0;
   await page.route('**/api/invites', async (r) => { if (r.request().method() === 'GET') return json(r, { invites: [invite], dmConfigured: true }); writes++; await hold.promise; return json(r, { invite, token: 'new', link: base + '/login?invite=new', reinvited: true, dm: { status: 'skipped', sentAt: null, message: null } }); });
   await mount(page, 'Officers', { me, section: 'invites' }); const row = page.locator('[data-invite="900000000000000001"]'); await row.getByRole('button', { name: 'Copy link', exact: true }).click();
@@ -482,7 +482,7 @@ test('M-099: functional-expenses footer uses accounting parentheses in every neg
 });
 test('PR-150 F3: an invite name fix and a reissue send no teams, so a stale view never restores a removed team', async ({ page }) => {
   const [t1, t2] = lookups.subteams.map((t: any) => ({ id: t.id, name: t.name }));
-  const invite = { id: 'i', name: 'Invitee', discordId: '900000000000000001', subteams: [t1, t2], invitedBy: me, method: 'link', status: 'pending', dmSentAt: null, dmError: null, createdAt: new Date().toISOString(), expiresAt: null, acceptedAt: null, onboardedAt: null, userId: null, accessEmail: null };
+  const invite = { id: 'i', name: 'Invitee', discordId: '900000000000000001', subteams: [t1, t2], invitedBy: me, method: 'link', status: 'pending', dmSentAt: null, dmError: null, createdAt: new Date().toISOString(), expiresAt: null, acceptedAt: null, onboardedAt: null, userId: null, schoolEmail: 'invitee@school.example', personalEmail: null, usePersonalEmail: false, accessEmail: 'invitee@school.example' };
   const bodies: any[] = [];
   await page.route('**/api/invites', (r) => { if (r.request().method() === 'GET') return json(r, { invites: [invite], dmConfigured: true, accessSync: false }); bodies.push(r.request().postDataJSON()); return json(r, { invite, token: 'new', link: base + '/login?invite=new', reinvited: true, dm: { status: 'skipped', sentAt: null, message: null } }); });
   await page.route('**/api/invites/i', (r) => { bodies.push(r.request().postDataJSON()); return json(r, { invite: { ...invite, name: 'Invitee Fixed' } }); });

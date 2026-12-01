@@ -68,6 +68,8 @@ these schemas; `gen-mcp-tools --check` and `TestMCPToolsMatchRoutes` fail if `EN
 | PATCH | `/api/subteams/:id` | leadership | — | `TeamUpdateRequest` | `TeamResponse` |
 | DELETE | `/api/subteams/:id` | leadership | `reassignTo` | — | 204, no body |
 | POST | `/api/org-setup/complete` | leadership | — | — | `OrgSetupCompleteResponse` |
+| GET | `/api/org-setup/sign-in-email` | leadership | — | — | `SignInEmailResponse` |
+| PUT | `/api/org-setup/sign-in-email` | leadership | — | `SignInEmailPutRequest` | `SignInEmailResponse` |
 | GET | `/api/me/prefs` | officer | — | — | `WidgetPrefs` |
 | PUT | `/api/me/prefs` | officer | — | `PrefsUpdate` | `WidgetPrefs` |
 | GET | `/api/me/calendar-widget` | officer | — | — | `CalendarWidgetOptions` |
@@ -492,26 +494,125 @@ SHA-256 is stored. Invites expire after 7 days.
   must share a server with the invitee. Without the token, `dm.status` is
   `not_configured`.
 
-**Access email (Cloudflare sign-in email).** `accessEmail` is where Cloudflare Access sends
-a person's sign-in PIN. Without the Access sync configured it is only stored: setting it
-changes nothing in Cloudflare, so people are still added to the `Officers` group by hand
+**Sign-in email (`accessEmail`).** `accessEmail` is where Cloudflare Access sends a person's
+one-time code each time they sign in. **It is derived, never typed:** it is the person's
+`schoolEmail`, unless the per-person flag `usePersonalEmail` ("Use personal email for
+sign-in" in the officer's drawer) is on, in which case it is their `personalEmail`. In
+responses `accessEmail` is read-only. The server stores the result in `users.access_email`
+and `invites.access_email` and recomputes it in the same transaction whenever the school
+email, the personal email or the flag changes (`store/access_email.go`; a test fails if any
+other code writes the column). Without the Access sync configured it is stored and people are
+still added to the `Officers` group by hand
 ([Cloudflare setup](deploy/cloudflare.md#adding-someone-later)). With the sync on, see
-**Cloudflare Access sync** below.
+**Cloudflare Access sync** below. The calendar emails (`calendar_emails`, up to five, one
+active), the Google Calendar account's address and the account's `email` field (the address
+the organization calendar shares events with) are separate and are never used for sign-in.
 
-- Set on POST `/api/admin/users`, PATCH `/api/admin/users/:id`, POST `/api/invites` and
-  PATCH `/api/invites/:id` (`null` clears it). Stored trimmed and lower-case. A re-invite
-  that leaves the field out keeps the invite's email; the Invite dialog leaves it out when
-  the field is empty, so only clearing it in "Edit invite details" removes it. An invite's
-  email can change only before it is accepted (409 after); accepting copies it to the new
-  account in the same sign-in transaction.
+- **Inputs.** POST `/api/invites`, PATCH `/api/invites/:id`, POST `/api/admin/users` and
+  PATCH `/api/admin/users/:id` take `schoolEmail`, `personalEmail` (both an address, or
+  `null`/empty for none) and `usePersonalEmail` (boolean). **Deprecated:** for one release
+  these routes, and PUT `/api/org-setup/sign-in-email`, still accept `accessEmail` on writes as
+  another name for `schoolEmail`; field errors then name `accessEmail`. Send `schoolEmail`.
+- **School email required** on POST `/api/invites` and POST `/api/admin/users`, whether or not
+  the sync is on: without one the answer is 400 with a field error on `schoolEmail`. Two cases
+  may leave it out: a re-invite (same Discord ID) keeps each email and the flag the invite
+  already has, and adding an account over an expired invite keeps that invite's emails (below).
+- **Never empty.** The school email cannot be emptied for an active person or an open invite
+  (400), and reactivating someone who has none needs one in the same request (400). The
+  personal email cannot be emptied while the flag is on (400 on `personalEmail`). The flag
+  cannot be turned on without a personal email (400 on `usePersonalEmail`). Stored trimmed and
+  lower-case. An invite's emails can change only before it is accepted (409 after); accepting
+  copies all three to the new account in the same sign-in transaction, and the officer's
+  profile then shows them (`GET /api/me/profile` → `emails`), so they are not typed again.
+- **The flag** is set only by someone who may change that person's sign-in email (the rules
+  in "Who may change it" below).
+- **Nobody but an owner changes their own sign-in address**, through any route (403): not
+  their school email when it decides, nor the flag, nor the personal email while ticked. An
+  **owner** may set and change their own school email and choice at any time, because an
+  install can have a single owner and no other admin; with Cloudflare Access verification on,
+  the owner's own new address must equal the email of the request's verified assertion (403
+  otherwise: sign in through Cloudflare with the new address first). PUT
+  `/api/org-setup/sign-in-email` is for owners only (403 otherwise) and only while
+  organization setup is not finished (409 afterwards; use the admin route).
+- **Self-edit lock.** In their own profile or onboarding (PUT `/api/me/profile`) a person
+  cannot change the email that decides their sign-in address: the school email, or the
+  personal email while the flag is on. That holds even when they have no sign-in address yet,
+  so nobody chooses their own; only someone with edit rights, or a verified Cloudflare
+  sign-in (Capture, below), sets it. A change is refused with 400 on that field ("This is your
+  sign-in email. Ask an admin to change it.", or "Your sign-in email is set by an admin. Ask
+  one to add or confirm your school email." when they have none). The other email stays editable
+  (leaving a field out keeps it; `null` or `''` removes it), but a school email is never
+  removed. `GET /api/me/profile` returns `emails: {schoolEmail, personalEmail, signInUses,
+  locked}` with `signInUses` `school`, `personal` or `''`, and `locked` `school` or
+  `personal`.
+- **Accounts from before the rule** (the bootstrap owner, and anyone created earlier) may
+  still have none. There is deliberately no `NOT NULL` constraint: such a row exists until
+  the person's next sign-in. Migration `0046_sign_in_email_source.sql` moves the school and
+  personal email from `officer_profiles` to the account. A profile value that fails the
+  application's email rule (the same check requests get) is not used; its original is kept in
+  an `access_email.migration_rejected` audit entry (`field`, `value`). Everyone keeps the sign-in email
+  they had, exactly: if it equals their school email nothing changes, if they had no school
+  email it becomes their school email (when it passes the email rule; one that does not stays
+  their sign-in address, recorded as the personal email in use and in a
+  `access_email.migration_rejected` entry), and otherwise it becomes their personal email with
+  the flag on (a different personal email they had typed is kept in an `access_email.migrated`
+  audit entry). **Nobody is given a sign-in address by the migration:** a school email someone
+  typed in their own profile is kept on the account but stays **unconfirmed** (no
+  `accessEmail`), active or not, because an address a person typed themself becomes a
+  Cloudflare sign-in address only with proof or an administrator. Leadership sees those
+  people in the attention list (`kind: "unconfirmed"`); an administrator confirms one by
+  saving the school email unchanged (PATCH `/api/admin/users/:id` with the same
+  `schoolEmail`), or capture enrols it when the person signs in with that school email or the
+  personal email on record. A person's own profile save never enrols. Then:
+  - **Capture.** When the server verifies Cloudflare Access (`CLOUDFLARE_ACCESS_TEAM_DOMAIN`,
+    `CLOUDFLARE_ACCESS_AUD`, `CLOUDFLARE_ACCESS_SERVICE_AUD`), a signed-in browser request
+    whose verified assertion carries an `email` claim is compared with the account (rules
+    below). A change is audited as `access_email.captured` on the user, and the sync's
+    roster generation moves. Capture never replaces an email someone has and never takes an
+    address another account or an open invite holds (that is a conflict too). The email is taken only from an assertion
+    whose signature, issuer, expiry and audience (the site application's) were verified. A
+    header such as `Cf-Access-Authenticated-User-Email`, an unverified token, a service
+    token's assertion (`common_name`, empty `sub`), the service paths' audience and an MCP
+    agent's call are all ignored.
+    A verified email proves which mailbox the person holds; it never carries authority to
+    choose or change which address lets them through Cloudflare. So capture only **fills an
+    account that has no sign-in address** (enrolment), decided inside the write transaction
+    on the row as it is then. An account that has one is never changed: an address that is
+    not its sign-in email is only recorded as a conflict. Without a sign-in address: no school
+    email → the address becomes the school email; it is the personal email on record → that
+    is used; it is the school email the migration could not use → that is used once free;
+    anything else, or an address someone else holds → a conflict.
+  - **By hand.** Without Access verification nothing can be captured, so directors and
+    leadership set the school email with PATCH `/api/admin/users/:id`.
+- **Leadership's attention list.** `GET /api/officers` carries `signInAttention` for
+  leadership in the browser only (never directors, officers or agents): each active person
+  with no sign-in email, as `kind: "missing"`, and each active person with an open conflict,
+  as `kind: "conflict"`, whether or not they have a sign-in email. A conflict stays listed
+  until an administrator changes that person's emails or the flag (or a capture fills the
+  account); it gives the address and who holds it (`heldBy` is `user` or `invite`, `heldByName` the name; `heldBy` is `''` when the
+  person signed in with an address that is neither of their emails). `source` says where the
+  address came from: `cloudflare_access` or `migration`.
+- **What directors see.** `Officer` carries `schoolEmail` and `personalEmail` (as before), and,
+  for directors and leadership in the browser only, `accessEmail` and `signInUses` (`school` or
+  `personal`). `AdminUser` and `Invite` carry all three inputs and the result.
+- **Leadership's own, in organization setup.** `GET /api/org-setup/sign-in-email` returns
+  `{email, verified, usesPersonal}` for the caller, where `email` is their school email.
+  `verified` is true when the server verifies Cloudflare Access: the email then came from the
+  caller's own sign-in and the page shows it read-only. `PUT` (`schoolEmail`, required) sets
+  the caller's own; with `verified` true it refuses to replace a school email that is already
+  there (409), and it follows the same owner and uniqueness rules as the admin route. It is
+  audited as `user.updated`.
 - Adding an account (POST `/api/admin/users`) for a Discord ID whose invite has expired
-  removes that invite, as before, and keeps its email for the new account unless the
-  request sets `accessEmail` itself (a value, or `null` for none). The `user.created` entry
-  records `accessEmailFrom: "expired invite"`, and the "add officer" notice says so.
-- Who may change it: directors for officers, leadership for directors and leadership (a
-  director's own included), and only an owner for an owner. Invites follow the invite rules.
-- One person per email: another account or a pending invite (expired ones included until
-  revoked) using it gets 409 naming that person or invite. Only directors and above reach
+  removes that invite, as before, and keeps its emails and flag for the new account unless
+  the request sets `schoolEmail` itself. The `user.created` entry records
+  `accessEmailFrom: "expired invite"`, and the "add officer" notice says so.
+- Who may change it (the school email, the personal email or the flag, through the admin
+  route): directors for officers, leadership for directors and leadership (a director's own
+  included), and only an owner for an owner. Invites follow the invite rules.
+- One person per sign-in email: when the resulting address is another account's or a pending
+  invite's (expired ones included until revoked) sign-in email, the answer is 409 naming that
+  person or invite. Two people may share a school email while one of them signs in with their
+  personal email. Only directors and above reach
   these routes, and they can already see every account and invite. Unique indexes and
   triggers in the schema back this up. Aliases count as different addresses
   (`name+club@example.org` and `name@example.org` are two), because Cloudflare treats them
@@ -524,12 +625,12 @@ changes nothing in Cloudflare, so people are still added to the `Officers` group
   `GET /api/officers/:id`). Officers never receive it, their own included, and MCP agents
   never do, even a director's (`list_officers`, `get_officer`, `update_officer`). Search
   doesn't match it. Changes are audited in `user.created`, `user.updated`,
-  `invite.created`, `invite.reissued` and `invite.updated`. The owner entries
+  `access_email.captured`, `invite.created`, `invite.reissued` and `invite.updated`. The owner entries
   (`owner.added`, `owner.removed`, `owner.transferred`) carry it too, in their account
   snapshots. Like all audit entries, they are readable only on the director+
   `/api/admin/audit`.
 
-**Cloudflare Access sync** (optional, [setup](deploy/cloudflare.md#11-optional-let-the-dashboard-manage-officers)).
+**Cloudflare Access sync** ([setup](deploy/cloudflare.md#11-optional-let-the-dashboard-manage-officers); `scripts/setup apply` provisions it).
 With `CLOUDFLARE_ACCESS_SYNC_TOKEN_FILE`, `CLOUDFLARE_ACCESS_SYNC_GROUP_ID` and
 `CLOUDFLARE_ACCOUNT_ID` set, one background worker (`internal/accesssync`) keeps the dashboard's
 own Access group in step with the database. Without them no worker starts and no Cloudflare
@@ -550,7 +651,13 @@ call is made.
   still be lost: Cloudflare offers no ETag or If-Match.
 - **What it touches:** only the group named by ID, only plain email rules, and only emails it
   recorded as added itself. Every other rule and field goes back exactly as received. An owner's
-  email is never removed. An email someone removed in Cloudflare by hand stays removed and shows
+  email is never removed, and neither is any address an owner has had, however it changed (an
+  administrator's edit, a capture, the flag, migration 0046): triggers on `users` record each
+  one in `owner_access_emails`, so no code path can forget to. Both are listed as `kept`, and come out only
+  by hand in Cloudflare. An old address that has since gone to someone who is not an owner,
+  or to an invite, follows that person instead. The one member `scripts/setup` creates the
+  group with (`nobody@officer-dashboard.invalid`, because Cloudflare refuses an empty group)
+  is kept in every write and never listed. An email someone removed in Cloudflare by hand stays removed and shows
   `removed_by_hand`; POST `/api/admin/access-sync/restore` (`accessEmail`, the same people who may
   set that person's email) lets the next pass put it back, after the director confirms, and
   alerts owners (`access-sync-restored`). An email in the group the dashboard didn't record (for
@@ -632,9 +739,11 @@ call is made.
 - **Status:** GET `/api/admin/access-sync` (directors; `canManage` is true for an owner) shows
   the last plan, what is held, sessions still to end, failures and the token's expiry. Directors
   see each officer's `access` (`{email, state, detail}`) on `Officer` and pending invites'
-  on `Invite`, under the same rule as `accessEmail`; officers and agents never do. While the sync
-  is on, POST `/api/invites` needs `accessEmail` (400 without), and `InvitesResponse.accessSync` is
-  true.
+  on `Invite`, under the same rule as `accessEmail`; officers and agents never do. The reply to
+  POST `/api/invites` carries the new invite's `access` too, so the dialog can say whether the
+  invitee gets a code yet: until an owner approves the first sync (`not_started`), while a
+  change is held or the sync is paused, the invite is saved and the dialog says no code is
+  sent yet. `InvitesResponse.accessSync` is true while the sync is configured.
 - **Invite emails grant access** before anyone has signed in with the invited Discord account.
   They are marked `invite` (or `expired_invite`, for an account that kept an expired invite's
   email) in the plan and status, count toward the additions hold, and each grant is audited in
@@ -969,8 +1078,10 @@ complete and names it "CSEED", so it is never sent through setup.
 - Until setup is finished, `POST /api/invites` and `POST /api/admin/users` answer
   **409 `org_setup_required`**, checked inside the write transaction.
 - `POST /api/org-setup/complete` needs a non-empty organization name and at least one team
-  (any team); otherwise **409 `org_setup_incomplete`** with
-  `details.missing` listing `orgName` and/or `teams`. It completes once: repeating it
+  (any team), and the caller must have a school email and a sign-in email (captured from
+  their Cloudflare sign-in, or typed in step 1 as "Your school email"); otherwise **409
+  `org_setup_incomplete`** with `details.missing` listing `orgName`, `teams` and/or
+  `schoolEmail`. It completes once: repeating it
   returns `{orgSetupRequired:false}` and changes nothing. Audited as `org_setup.completed`.
 - `PUT /api/club/settings` takes an optional `orgName` (trimmed, 1 to 80 characters); a
   save that leaves it out keeps the current name. `GET` always returns `orgName`, which is
