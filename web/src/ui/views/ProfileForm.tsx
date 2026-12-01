@@ -3,7 +3,8 @@ import type { Ref } from 'preact';
 import { api, ApiCallError, fieldErrors } from '../../lib/api/client';
 import type { MyProfile, ProfileResponse, ProfileUpsertRequest } from '../../lib/contracts';
 import { isEmail, isGradMonth, isLinkedIn, PROFILE_MAX } from '../../lib/profileRules';
-import { OWN_SIGN_IN_EMAIL_NOTE, OWN_SIGN_IN_EMAIL_UNSET } from '../../lib/accessEmail';
+import { OWN_SIGN_IN_EMAIL_NOTE, OWN_SIGN_IN_EMAIL_UNSET, OWNER_SIGN_IN_EMAIL_NOTE, OWNER_SIGN_IN_EMAIL_UNSET } from '../../lib/accessEmail';
+import { useMe } from '../../lib/session';
 import { sameTeamIds, teamNames, TeamPicker, focusTeamPicker } from '../components/TeamPicker';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -100,7 +101,10 @@ export function ProfileForm({
   // Whichever email is their sign-in email is shown read-only: only an admin changes it.
   // It stays read-only while they have none yet: an admin, not the person, sets it.
   const lockedEmail: 'schoolEmail' | 'personalEmail' | null = data.emails?.locked === 'personal' ? 'personalEmail' : data.emails ? 'schoolEmail' : null;
-  const lockNote = data.emails?.signInUses ? OWN_SIGN_IN_EMAIL_NOTE : OWN_SIGN_IN_EMAIL_UNSET;
+  // Owners change their own sign-in email (on their record on the Officers page); anyone else asks an admin.
+  const me = useMe();
+  const owner = me.status === 'ready' && me.user.isOwner;
+  const lockNote = data.emails?.signInUses ? (owner ? OWNER_SIGN_IN_EMAIL_NOTE : OWN_SIGN_IN_EMAIL_NOTE) : owner ? OWNER_SIGN_IN_EMAIL_UNSET : OWN_SIGN_IN_EMAIL_UNSET;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -224,8 +228,8 @@ export function ProfileForm({
     <>
       {text('preferredName', 'Preferred name', 'text', 'nickname')}
       {text('pronouns', 'Pronouns')}
-      {text('personalEmail', 'Personal email', 'email', 'email')}
       {text('schoolEmail', 'School email', 'email', 'email')}
+      {text('personalEmail', 'Personal email', 'email', 'email')}
     </>
   );
   const roleFields = (
@@ -264,16 +268,18 @@ export function ProfileForm({
       <div class="grid-fields" hidden={!!section && section !== 'basics'}>
         <div class="field">
           <label class="field-label" for="pf-phone">
-            Phone · required
+            Phone <span class="field-req">(required)</span>
           </label>
           <input class="input" id="pf-phone" type="tel" autocomplete="tel" maxLength={MAX.phone} value={v.phone} onInput={set('phone')} required {...desc('phone', true)} />
           <p class="field-hint" id="pf-phone-hint">
-            Visible to directors and leadership only (including owners).
+            Visible to directors, leadership and owners only.
           </p>
           {err('phone')}
         </div>
         <fieldset class="field" style="border:0;padding:0;margin:0;min-width:0">
-          <legend class="field-label">Birthday · required</legend>
+          <legend class="field-label">
+            Birthday <span class="field-req">(required)</span>
+          </legend>
           <div style="display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px">
             <label class="visually-hidden" for="pf-month">
               Birthday month
@@ -299,19 +305,19 @@ export function ProfileForm({
             </select>
           </div>
           <p class="field-hint" id="pf-birthday-hint">
-            Visible to all officers. Year not collected.
+            Month and day only; the year is not collected. Visible to all officers.
           </p>
           {err('birthday')}
         </fieldset>
         {needsSubteam && (
           <TeamPicker
             id="pf-subteamIds"
-            label="Teams · required"
+            label={<>Teams <span class="field-req">(required)</span></>}
             teams={data.subteams}
             value={teamIds}
             blockDesign={!canPickDesign}
             error={errors.subteamIds}
-            hint="Choose every team you are on."
+            hint="Select every team you belong to. At least one team is required."
             onChange={(ids) => {
               setTeamIds(ids);
               setSaved(false);
@@ -331,7 +337,7 @@ export function ProfileForm({
         </>
       ) : (
         <details open={moreOpen} onToggle={(e) => setMoreOpen((e.target as HTMLDetailsElement).open)}>
-          <summary>More about you · optional</summary>
+          <summary>More about you (optional)</summary>
           <div class="grid-fields" style="margin-top:12px">
             {aboutFields}
             {roleFields}

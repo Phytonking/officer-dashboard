@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { devLogin, devLoginOwner, devSignIn, openDialog, overflow, settle, THEMES, useTheme, watchErrors } from './helpers';
+import { devLogin, devLoginOwner, devSignIn, openDialog, overflow, ownerLoginAvailable, settle, THEMES, useTheme, watchErrors } from './helpers';
 
 /**
  * The sign-in email: where a person's one-time code goes. Nobody types it as such: it is the
@@ -38,7 +38,7 @@ test('the invite dialog refuses an empty school email; the personal email is opt
   await page.locator('[data-open-invite]').click();
   const d = openDialog(page);
   await d.getByLabel('Name').fill('Robin Access');
-  await d.getByLabel('Discord ID').fill(id);
+  await d.getByLabel('Discord user ID').fill(id);
   await d.locator('#inv-team input[type=checkbox]').first().check();
   const field = d.locator('[data-invite-school-email]');
   await expect(field).toHaveValue('');
@@ -143,6 +143,15 @@ test('an owner can tick the box for themself', async ({ page }) => {
   await expect(section.locator('#pd-use-personal-hint')).toHaveText(TICK_HELP);
 });
 
+test('an owner is told they change their own sign-in email, never to ask an admin', async ({ page }) => {
+  test.skip(!ownerLoginAvailable, 'owner dev sign-in needs a local server without DEV_AUTH_KEY');
+  await devSignIn(page, { as: 'owner' }, '/settings');
+  await expect(page.locator('[data-profile-form]')).toBeVisible();
+  // The read-only email's note (it may sit in the closed "More about you" section in Settings).
+  await expect(page.locator('[data-profile-form]').getByText(/As an owner you (change it|add your school email) on your own record on the Officers page\./)).toHaveCount(1);
+  await expect(page.locator('[data-profile-form]').getByText('Ask an admin', { exact: false })).toHaveCount(0);
+});
+
 test('in their own profile, an officer sees their sign-in email read-only and can edit the other one', async ({ page }) => {
   const errors = watchErrors(page);
   const school = `officer.${stamp()}@school.example`;
@@ -218,7 +227,7 @@ test('a fresh link keeps the invite’s emails; Edit invite details refuses to r
   await page.locator('[data-open-invite]').click();
   const d = openDialog(page);
   await d.getByLabel('Name').fill('Kept Email');
-  await d.getByLabel('Discord ID').fill(id);
+  await d.getByLabel('Discord user ID').fill(id);
   await d.locator('#inv-team input[type=checkbox]').first().check();
   await d.locator('[data-invite-school-email]').fill(email);
   await d.locator('[data-send-invite]').click();

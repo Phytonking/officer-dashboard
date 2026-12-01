@@ -17,6 +17,9 @@ export const PERSONAL_EMAIL_LABEL = 'Personal email';
 /** The help text under the school email in the invite and add-officer dialogs. */
 export const SCHOOL_EMAIL_HELP = 'They will receive a one-time code at this address each time they sign in.';
 
+/** The help text under the personal email in the invite and add-officer dialogs. */
+export const PERSONAL_EMAIL_HELP = 'Optional. Sign-in codes go to the school email unless an admin later chooses this address instead.';
+
 /** The error for an empty school email, matching the server's. */
 export const SCHOOL_EMAIL_REQUIRED = 'Enter their school email: it is where their one-time code goes';
 
@@ -29,6 +32,10 @@ export const OWN_SIGN_IN_EMAIL_NOTE = 'This is your sign-in email. Ask an admin 
 
 /** What a person with no sign-in email yet sees on their school email, matching the server. */
 export const OWN_SIGN_IN_EMAIL_UNSET = 'Your sign-in email is set by an admin. Ask one to add or confirm your school email.';
+
+/** The same, for an owner: an install may have a single owner, so owners change their own (on the Officers page). */
+export const OWNER_SIGN_IN_EMAIL_NOTE = 'This is your sign-in email. As an owner you change it on your own record on the Officers page.';
+export const OWNER_SIGN_IN_EMAIL_UNSET = 'Your sign-in email is not set yet. As an owner you add your school email on your own record on the Officers page.';
 
 /** Which of a person's emails is their sign-in email, in words. */
 export function signInUsesText(uses: 'school' | 'personal' | '' | undefined | null): string {
