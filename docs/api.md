@@ -722,15 +722,17 @@ GET `/api/officers/:id/activity` (V0.10 person drawer) returns `stats` (`eventsH
   is implicit TLS, others require STARTTLS (except localhost).
 - `google`: GET `/api/me/calendar/google/connect?next=` sends the officer to Google
   consent (PKCE, offline access, scope `calendar.events`); `/auth/google/callback`
-  stores the AES-GCM-sealed tokens (key derived from the client secret) with the ID
+  stores the AES-GCM-sealed tokens (token sealing key, docs/configuration.md) with the ID
   token's `sub` as the account's identity (a grant without one is refused with
   `?google=failed`), switches the mode to google and returns to `next` with `?google=connected|cancelled|failed`.
   Needs `GOOGLE_OAUTH_CLIENT_ID`/`_SECRET`, redirect URI `APP_URL/auth/google/callback`.
   DELETE disconnects, revokes the grant and falls back to ics.
-  The sealing key is derived from the client secret. Replacing the secret through
-  `PUT /api/settings/connections/google-oauth` re-seals the stored tokens in the same
-  transaction; changing `GOOGLE_OAUTH_CLIENT_SECRET` on the host by hand makes them
-  unreadable, so every officer has to reconnect Google.
+  Each grant records the OAuth client ID that issued it; a callback whose consent began
+  under another client than the one now in effect is refused with `?google=failed`.
+  `google.needsReconnect` is true when the stored grant was issued by a client the
+  dashboard no longer uses. Tokens are sealed with the token sealing key, so replacing the
+  client secret in Settings keeps them; on an install without that key they are sealed
+  with the client secret, which the dashboard then refuses to change.
 - Without configuration, `ics.configured`/`google.configured` are false and the UI shows
   "not configured"; choosing google then is 409.
 - Event create/update (including CSV import and Luma ingest) sends to every active officer
@@ -1044,15 +1046,25 @@ token 401, and an agent acting for an owner 403. None is an MCP tool.
   client ID and the Drive root folder ID are returned in full. `writable` is false when the
   server has no managed secrets directory it can write; `enableCommands` then lists the host
   commands that add it.
-- `PUT /api/settings/connections/{name}` `{values: {<field>: string}, force?}` → checks the
+- `PUT /api/settings/connections/{name}` `{values: {<field>: string}, force?, reconnect?}` → checks the
   format, tests the values, writes the files, swaps the affected client in and returns
-  `{connection, test: {ok, message}}`. Every field of the connection is required. 400 for a
+  `{connection, test: {ok, message}, reconnectRequired}`. Every field of the connection is required. 400 for a
   malformed value (never bypassed by `force`); 409 `conflict` with
   `details: {reason: "test_failed", test}` when the test fails and `force` is not true; 503
   `not_configured` with `details.enableCommands` when the page is read-only; 429 past 20
   tests and saves a minute per owner.
-- `DELETE /api/settings/connections/{name}` → removes the saved files; the host value is in
-  effect again. Returns `{connection}`.
+- `DELETE /api/settings/connections/{name}` `?reconnect=true` → removes the saved files; the
+  host value is in effect again. Returns `{connection, reconnectRequired}`.
+- For `google-oauth`:
+  - without a token sealing key every save and removal is refused with 409 `conflict`,
+    `details: {reason: "sealing_key_missing", enableCommands}`;
+  - a save, or a removal that falls back to the host's client, that changes the client ID
+    while Google grants issued by another client are stored is refused with 409 `conflict`,
+    `details: {reason: "reconnect_required", accounts}`, and nothing changes.
+    `reconnect: true` (PUT body) or `?reconnect=true` (DELETE) confirms it;
+    `reconnectRequired` then counts the accounts that must reconnect (0 otherwise), and
+    those grants report `needsReconnect`. Replacing only the secret, or removing the only
+    client, needs no confirmation: tokens are sealed with the sealing key.
 - `POST /api/settings/connections/{name}/test` `{values?}` → `{ok, message}` for the given
   values, or for the values in effect when none are given. It never changes anything.
 

@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -66,7 +68,7 @@ var connDefs = []connDef{
 		TestNote: "The test asks Discord whether the webhook exists. Nothing is posted.",
 		Fields:   []connField{{Name: "url", Key: managed.DiscordWebhookURL, Label: "Webhook URL", Secret: true}}},
 	{Name: connGoogleOAuth, Label: "Google OAuth client", Purpose: "Lets officers connect Google Calendar, and owners connect the organization calendar and Google Drive.",
-		Note:     "Google accounts that are already connected stay connected when the client secret is replaced. A client ID from another Google Cloud project requires each account to reconnect.",
+		Note:     "Google accounts that are already connected stay connected when the client secret is replaced. A different client ID requires each connected account to reconnect; the dashboard asks before saving one.",
 		TestNote: "Only the format is checked. Google verifies these values when an account connects: reconnect a Google account to confirm them.",
 		Fields: []connField{
 			{Name: "clientId", Key: managed.GoogleClientID, Label: "Client ID"},
@@ -154,6 +156,12 @@ func (s *Server) connection(ctx context.Context, q *store.Queries, d connDef) (c
 	case set > 0:
 		out.State = "incomplete"
 	}
+	if d.Name == connGoogleOAuth && s.sealingMismatch.Load() {
+		out.Note += " The token sealing key on this host does not match the one the stored Google tokens were sealed with, so the Google OAuth client cannot be changed: see Setup."
+	}
+	if d.Name == connGoogleOAuth && len(s.cfg.SealingKey) == 0 {
+		out.Note += " This install has no token sealing key yet, so the Google OAuth client can only be changed on the host until `scripts/setup host --yes` has run and the dashboard container was recreated."
+	}
 	switch {
 	case fromDashboard:
 		out.Source = "dashboard"
@@ -213,44 +221,50 @@ func (c *Ctx) connectionsList() error {
 	return nil
 }
 
-// connectionBody reads {values, force}. It parses the body itself rather than through the
+// connectionBody reads {values, force, reconnect}. It parses the body itself rather than through the
 // shared reader, and its errors name fields only: a pasted key must never reach an error
 // message, a log line or the audit log.
 func (c *Ctx) connectionBody(d connDef, required bool) (values map[string]string, force bool, err error) {
+	values, force, _, err = c.connectionBodyAll(d, required)
+	return values, force, err
+}
+
+func (c *Ctx) connectionBodyAll(d connDef, required bool) (values map[string]string, force, reconnect bool, err error) {
 	raw, err := readBody(c, connectionBodyLimit)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	var body struct {
-		Values map[string]string `json:"values"`
-		Force  bool              `json:"force"`
+		Values    map[string]string `json:"values"`
+		Force     bool              `json:"force"`
+		Reconnect bool              `json:"reconnect"`
 	}
 	if len(strings.TrimSpace(string(raw))) > 0 {
 		if json.Unmarshal(raw, &body) != nil {
-			return nil, false, badRequest("Expected a JSON body with values")
+			return nil, false, false, badRequest("Expected a JSON body with values")
 		}
 	}
 	if len(body.Values) == 0 {
 		if required {
-			return nil, false, badRequest("Expected a JSON body with values")
+			return nil, false, false, badRequest("Expected a JSON body with values")
 		}
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	values = map[string]string{}
 	for _, f := range d.Fields {
 		v := strings.TrimSpace(body.Values[f.Name])
 		if v == "" {
-			return nil, false, badRequest(f.Label + " is required")
+			return nil, false, false, badRequest(f.Label + " is required")
 		}
 		values[f.Key] = v
 	}
 	if len(body.Values) != len(d.Fields) {
-		return nil, false, badRequest("Unknown field in values")
+		return nil, false, false, badRequest("Unknown field in values")
 	}
 	if msg := validateConnection(d.Name, values); msg != "" {
-		return nil, false, badRequest(msg)
+		return nil, false, false, badRequest(msg)
 	}
-	return values, body.Force, nil
+	return values, body.Force, body.Reconnect, nil
 }
 
 func (c *Ctx) connectionLimit() error {
@@ -307,7 +321,7 @@ func (c *Ctx) connectionPut() error {
 	if err := c.connectionLimit(); err != nil {
 		return err
 	}
-	values, force, err := c.connectionBody(d, true)
+	values, force, reconnect, err := c.connectionBodyAll(d, true)
 	if err != nil {
 		return err
 	}
@@ -319,11 +333,11 @@ func (c *Ctx) connectionPut() error {
 		return &APIError{Status: http.StatusConflict, Code: "conflict", Message: "The test failed, so nothing was saved: " + test.Message,
 			Details: map[string]any{"reason": "test_failed", "test": test}}
 	}
-	dto, err := c.connectionChange(d, values, !test.OK)
+	dto, lost, err := c.connectionChange(d, values, !test.OK, reconnect)
 	if err != nil {
 		return err
 	}
-	writeJSON(c.W, http.StatusOK, map[string]any{"connection": dto, "test": test})
+	writeJSON(c.W, http.StatusOK, map[string]any{"connection": dto, "test": test, "reconnectRequired": lost})
 	return nil
 }
 
@@ -338,30 +352,66 @@ func (c *Ctx) connectionDelete() error {
 	if ok, reason := c.connectionsWritable(); !ok {
 		return &APIError{Status: http.StatusServiceUnavailable, Code: "not_configured", Message: reason, Details: map[string]any{"enableCommands": connEnableCommands}}
 	}
-	dto, err := c.connectionChange(d, nil, false)
+	// reconnect=true confirms that connected Google accounts whose tokens only the removed
+	// client secret opens must be connected again (errReconnect).
+	reconnect := c.R.URL.Query().Get("reconnect") == "true"
+	dto, lost, err := c.connectionChange(d, nil, false, reconnect)
 	if err != nil {
 		return err
 	}
-	writeJSON(c.W, http.StatusOK, map[string]any{"connection": dto})
+	writeJSON(c.W, http.StatusOK, map[string]any{"connection": dto, "reconnectRequired": lost})
 	return nil
 }
 
-// resealGrace is how long after a client secret change the stored tokens are swept once
-// more, for a token refresh that began under the old secret and was saved after the change.
-var resealGrace = 30 * time.Second
+// errReconnect refuses a change of the OAuth client ID while stored Google grants were
+// issued by another client: Google accepts a grant only from the client that issued it,
+// whatever the dashboard does with its tokens. The owner can confirm (reconnect) that
+// those people must connect again.
+func errReconnect(n int) error {
+	accounts := strconv.Itoa(n) + " connected Google accounts"
+	if n == 1 {
+		accounts = "1 connected Google account"
+	}
+	msg := "Nothing was changed. " + accounts + " (officers' calendars, the organization calendar or Drive) were connected through a different OAuth client ID. " +
+		"Google accepts them only from that client, so with this one each of them must be connected again."
+	return &APIError{Status: http.StatusConflict, Code: "conflict", Message: msg, Details: map[string]any{"reason": "reconnect_required", "accounts": n}}
+}
+
+// sealingKeyCommands give an install its token sealing key (docs/configuration.md, "Token
+// sealing key"); the same steps as turning on the managed directory.
+var sealingKeyCommands = connEnableCommands
+
+// errSealingKeyMissing refuses any change of the Google OAuth client on an install
+// without a token sealing key: stored Google tokens are then sealed with a key derived
+// from the client secret, and replacing or removing it would leave them unreadable.
+func errSealingKeyMissing() error {
+	return &APIError{Status: http.StatusConflict, Code: "conflict",
+		Message: "Nothing was changed. This install has no token sealing key, so connected Google accounts are sealed with the current client secret and changing it would disconnect them. " +
+			"On the host, as root, run the commands shown (scripts/setup host --yes creates secrets/app/token-sealing-key), then change the client here.",
+		Details: map[string]any{"reason": "sealing_key_missing", "enableCommands": sealingKeyCommands}}
+}
 
 // connectionChange saves values for a connection (or removes its saved files when values
-// is nil), then swaps the affected clients in. One database transaction holds the owner
-// check, the audit row and, when the Google client secret changes, the re-sealing of every
-// stored Google token under the key derived from the new secret; the files are written as
-// its last step. If any part fails nothing changes: the transaction rolls back, and a
-// commit that fails after the files were written puts the files back.
-func (c *Ctx) connectionChange(d connDef, values map[string]string, forced bool) (connDTO, error) {
+// is nil), then swaps the affected clients in. It returns how many connected Google
+// accounts must reconnect (non-zero only when reconnect confirmed it).
+//
+// One database transaction holds the owner check and the audit row; the files are written
+// as its last step and put back if it fails. For the Google OAuth client:
+//   - Without a token sealing key nothing may change (errSealingKeyMissing).
+//   - With one, stored tokens do not depend on the client secret. Rows still sealed under
+//     the legacy client-secret key are moved to the sealing key first, in their own
+//     durable transaction: that step is right whether or not the file change follows, so
+//     nothing has to be made atomic across the database and the files.
+//   - A different client ID invalidates the grants of the old one at Google: they are
+//     counted, the change needs the owner's confirmation, and those grants then report
+//     that they need reconnecting (their stored client ID no longer matches).
+func (c *Ctx) connectionChange(d connDef, values map[string]string, forced, reconnect bool) (connDTO, int, error) {
 	s := c.S
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
 	ctx := c.Context()
-	dir := s.cfg.Connections.Dir
+	cn := s.cfg.Connections
+	dir := cn.Dir
 	before, _ := s.connValues()
 
 	// The values in effect once the change is made.
@@ -373,30 +423,49 @@ func (c *Ctx) connectionChange(d connDef, values map[string]string, forced bool)
 		if values != nil {
 			after[f.Key] = values[f.Key]
 		} else {
-			after[f.Key] = strings.TrimSpace(s.cfg.Connections.Host[f.Key])
+			after[f.Key] = strings.TrimSpace(cn.Host[f.Key])
 		}
 	}
-	var sealer *calendar.Sealer
-	if d.Name == connGoogleOAuth && after[managed.GoogleClientSecret] != "" && after[managed.GoogleClientID] != "" {
-		sealer = calendar.NewSealer(after[managed.GoogleClientSecret])
-		if before[managed.GoogleClientSecret] != after[managed.GoogleClientSecret] {
-			sealer = sealer.WithEarlier(s.sealer())
-			if old := before[managed.GoogleClientSecret]; old != "" {
-				sealer = sealer.WithEarlier(calendar.NewSealer(old))
+	google := d.Name == connGoogleOAuth
+	beforeID, afterID := "", ""
+	if google {
+		if len(s.cfg.SealingKey) == 0 {
+			return connDTO{}, 0, errSealingKeyMissing()
+		}
+		if s.sealingMismatch.Load() {
+			return connDTO{}, 0, errSealingKeyMismatchAPI()
+		}
+		beforeID, afterID = before[managed.GoogleClientID], after[managed.GoogleClientID]
+		if after[managed.GoogleClientSecret] == "" || afterID == "" {
+			afterID = "" // no working client afterwards: grants wait, unchanged, for one
+		}
+		if old := before[managed.GoogleClientSecret]; old != "" && old != after[managed.GoogleClientSecret] {
+			legacy := calendar.NewKeyedSealer(s.cfg.SealingKey, old)
+			var lost int
+			err := s.db.WriteDurable(ctx, func(q *store.Queries) error {
+				var err error
+				_, lost, err = q.ResealGoogleTokens(ctx, legacy.Reseal)
+				return err
+			})
+			if err != nil {
+				return connDTO{}, 0, err
 			}
-		} else if cur := s.sealer(); cur != nil {
-			sealer = cur
+			if lost > 0 {
+				s.log.Warn("some stored Google tokens open with neither the token sealing key nor the client secret; those accounts must reconnect", "accounts", lost)
+			}
 		}
 	}
 
 	var undo func() error
 	var dto connDTO
+	affected := 0
 	action := "connection.updated"
 	if values == nil {
 		action = "connection.cleared"
 	}
+	swapped := false
 	err := s.db.Write(ctx, func(q *store.Queries) error {
-		undo = nil
+		undo, affected, swapped = nil, 0, false
 		if _, err := c.ownerIn(q); err != nil {
 			return err
 		}
@@ -404,14 +473,40 @@ func (c *Ctx) connectionChange(d connDef, values map[string]string, forced bool)
 		if err != nil {
 			return err
 		}
-		if sealer != nil {
-			if _, err := q.ResealGoogleTokens(ctx, sealer.Reseal); err != nil {
+		if google && afterID != "" {
+			// Count the grants that work now and will not with the new client: those issued by
+			// the client in effect, when the ID changes; with no client in effect, those of
+			// another client and those whose client was never recorded (never assumed to be
+			// this one's).
+			switch {
+			case beforeID != "" && beforeID != afterID:
+				// Grants stored before the issuing client was recorded belong to the client in
+				// effect until now.
+				if err := q.AdoptGoogleGrants(ctx, beforeID); err != nil {
+					return err
+				}
+				affected, err = q.GoogleGrantsBoundTo(ctx, beforeID)
+			case beforeID == "":
+				affected, err = q.DormantGoogleGrantsNotFor(ctx, afterID)
+			}
+			if err != nil {
 				return err
+			}
+			if affected > 0 && !reconnect {
+				return errReconnect(affected)
+			}
+			if beforeID == "" && affected > 0 {
+				if err := q.MarkUnrecordedGoogleGrants(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		now := connSnapshot(d, after, values != nil)
 		if forced {
 			now["savedAfterFailedTest"] = true
+		}
+		if affected > 0 {
+			now["googleAccountsToReconnect"] = affected
 		}
 		if err := c.audit(ctx, q, action, "connection", d.Name, connSnapshotDTO(was), now); err != nil {
 			return err
@@ -425,42 +520,42 @@ func (c *Ctx) connectionChange(d connDef, values map[string]string, forced bool)
 			s.log.Error("connection files could not be changed", "connection", d.Name, "error", err)
 			return fail(http.StatusInternalServerError, "internal", "The key could not be saved on the host: "+err.Error())
 		}
-		dto, err = s.connection(ctx, q, d)
-		if err != nil {
-			_ = undo()
-			undo = nil
+		if dto, err = s.connection(ctx, q, d); err != nil {
+			return err
 		}
-		return err
+		// The new clients go in before the commit: a Google callback that began under the
+		// old client and commits after this transaction sees the new client and is refused
+		// (bindsClient), so the count above misses no grant. Undone if the commit fails.
+		s.applyConnection(d.Name, after)
+		swapped = true
+		return nil
 	})
 	if err != nil {
+		if swapped {
+			s.applyConnection(d.Name, before)
+		}
 		if undo != nil {
 			if uerr := undo(); uerr != nil {
 				s.log.Error("connection files could not be put back after a failed save", "connection", d.Name, "error", uerr)
 			}
 		}
-		return connDTO{}, err
+		return connDTO{}, 0, err
 	}
-	s.applyConnection(d.Name, after, sealer)
-	if sealer != nil && before[managed.GoogleClientSecret] != after[managed.GoogleClientSecret] {
-		time.AfterFunc(resealGrace, func() { s.resealSweep(sealer) })
+	if afterChangeCommit != nil {
+		afterChangeCommit()
 	}
 	s.log.Info("connection changed", "connection", d.Name, "action", action, "by", c.User.ID)
-	return dto, nil
+	return dto, affected, nil
 }
 
-// resealSweep seals again any token written under the previous client secret after the
-// change was committed. It only acts while sealer is still the one in use.
-func (s *Server) resealSweep(sealer *calendar.Sealer) {
-	if s.sealer() != sealer {
-		return
+// AdoptGoogleGrants binds the Google grants stored before the issuing client was recorded
+// to the client in effect. serve calls it once at start.
+func (s *Server) AdoptGoogleGrants(ctx context.Context) error {
+	g := s.google()
+	if g == nil {
+		return nil
 	}
-	err := s.db.Write(context.Background(), func(q *store.Queries) error {
-		_, err := q.ResealGoogleTokens(context.Background(), sealer.Reseal)
-		return err
-	})
-	if err != nil {
-		s.log.Warn("stored Google tokens could not be checked after the client secret changed", "error", err)
-	}
+	return s.db.Write(ctx, func(q *store.Queries) error { return q.AdoptGoogleGrants(ctx, g.ClientID) })
 }
 
 // connSnapshot and connSnapshotDTO are the audit record of a change: where the values
@@ -644,4 +739,77 @@ func discordAnswer(client *http.Client, req *http.Request, accepted, rejected st
 		return connTest{false, "Discord is rate limiting the dashboard. Wait a minute and test again."}
 	}
 	return connTest{false, "Discord answered with an unexpected status (" + strconv.Itoa(res.StatusCode) + ")."}
+}
+
+// afterChangeCommit is a test hook run once a connection change has committed.
+var afterChangeCommit func()
+
+// errSealingKeyMismatch is returned by every write of a sealed token while the token
+// sealing key is not the one the stored tokens were sealed with.
+var errSealingKeyMismatch = errors.New("the token sealing key does not match the one the stored Google tokens were sealed with")
+
+// sealingKeyMismatchFix is what an owner does about it, in words for the page and the log.
+const sealingKeyMismatchFix = "Put the original secrets/app/token-sealing-key back (from the recovery kit or `scripts/setup export`): on the host, as root, " +
+	"move the current file aside (mv secrets/app/token-sealing-key secrets/app/token-sealing-key.replaced), run " +
+	"`scripts/setup host --yes --secrets-stdin` with {\"token-sealing-key\": \"<the original value>\"}, then recreate the dashboard container. " +
+	"If the original key is lost, run `docker compose exec dashboard /app/dashboard accept-sealing-key` and recreate the container: " +
+	"every connected Google account must then be connected again."
+
+func errSealingKeyMismatchAPI() error {
+	return &APIError{Status: http.StatusConflict, Code: "conflict",
+		Message: "Nothing was changed. The token sealing key on this host (secrets/app/token-sealing-key) does not match the one the stored Google tokens were sealed with. " + sealingKeyMismatchFix,
+		Details: map[string]any{"reason": "sealing_key_mismatch"}}
+}
+
+// StartGoogle prepares the stored Google tokens before the server serves. With a token
+// sealing key it
+//   - records the key's fingerprint the first time, or finds that the database's tokens
+//     were sealed with another key: it then rewrites nothing, refuses every write of a
+//     sealed token and every change of the Google client, and returns the error to log;
+//   - moves every row still sealed under the client secret to the sealing key, in one
+//     durable transaction, so a later change of the client secret on the host strands
+//     nothing. Rows that open under neither key are left as they are and counted.
+//
+// Then it binds grants stored before their issuing client was recorded to the client in
+// effect (AdoptGoogleGrants).
+func (s *Server) StartGoogle(ctx context.Context) error {
+	if key := s.cfg.SealingKey; len(key) > 0 {
+		fp := calendar.SealingKeyFingerprint(key)
+		recorded := ""
+		err := s.db.WriteDurable(ctx, func(q *store.Queries) error {
+			cur, err := q.SealingKeyFingerprint(ctx)
+			if errors.Is(err, store.ErrNotFound) {
+				return q.SetSealingKeyFingerprint(ctx, fp, s.nowMs())
+			}
+			recorded = cur
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if recorded != "" && recorded != fp {
+			s.sealingMismatch.Store(true)
+			return fmt.Errorf("%w. Nothing was rewritten, and Google sign-ins and client changes are refused until this is resolved. %s", errSealingKeyMismatch, sealingKeyMismatchFix)
+		}
+		values, _ := s.connValues()
+		if secret := values[managed.GoogleClientSecret]; secret != "" {
+			legacy := calendar.NewKeyedSealer(key, secret)
+			var moved, lost int
+			err := s.db.WriteDurable(ctx, func(q *store.Queries) error {
+				var err error
+				moved, lost, err = q.ResealGoogleTokens(ctx, legacy.Reseal)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			if moved > 0 {
+				s.log.Info("stored Google tokens moved to the token sealing key", "tokens", moved)
+			}
+			if lost > 0 {
+				s.log.Warn("some stored Google tokens open with neither the token sealing key nor the client secret; they were left as they are and those accounts must reconnect", "accounts", lost)
+			}
+		}
+	}
+	return s.AdoptGoogleGrants(ctx)
 }

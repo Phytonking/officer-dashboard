@@ -39,10 +39,11 @@ const defaultDriveQuota = int64(100e9)
 const driveQuotaAlertPercent = 70
 
 func (s *Server) driveGoogle() *calendar.Google {
-	if s.google() == nil {
+	cur := s.google() // read once: the client can be removed at any moment
+	if cur == nil {
 		return nil
 	}
-	g := *s.google()
+	g := *cur
 	g.RedirectURL = strings.TrimRight(s.cfg.AppURL, "/") + "/auth/drive-google/callback"
 	return &g
 }
@@ -210,25 +211,28 @@ func (t *driveTokens) Token(ctx context.Context) (string, time.Time, error) {
 	if !a.Connected() {
 		return "", time.Time{}, files.ErrNotConnected
 	}
-	if a.ExpiresAt > s.nowMs()+60_000 {
-		if access, err := s.sealer().Open(a.SealedAccess); err == nil && access != "" {
-			return access, time.UnixMilli(a.ExpiresAt), nil
-		}
-	}
-	g := s.driveGoogle()
+	sl, g := s.sealer(), s.driveGoogle()
 	if g == nil {
 		return "", time.Time{}, files.ErrNotConnected
 	}
+	if !grantBound(a.ClientID, g) {
+		return "", time.Time{}, files.ErrReconnect // issued by another OAuth client
+	}
+	if a.ExpiresAt > s.nowMs()+60_000 {
+		if access, err := s.openToken(ctx, sl, a.SealedAccess); err == nil && access != "" {
+			return access, time.UnixMilli(a.ExpiresAt), nil
+		}
+	}
 	src := &files.OAuthRefreshSource{
 		ClientID: g.ClientID, ClientSecret: g.ClientSecret, URL: g.TokenURL, HTTP: g.HTTP, Now: s.now,
-		RefreshToken: func(context.Context) (string, error) { return s.sealer().Open(a.SealedRefresh) },
+		RefreshToken: func(ctx context.Context) (string, error) { return s.openToken(ctx, sl, a.SealedRefresh) },
 		Saved: func(ctx context.Context, tok files.OAuthToken) error {
-			refresh := ""
-			if tok.Refresh != "" {
-				refresh = s.sealer().Seal(tok.Refresh)
-			}
-			return s.db.Write(ctx, func(q *store.Queries) error {
-				_, err := q.SaveDriveAccess(ctx, t.subject, t.connectedAt, s.sealer().Seal(tok.Access), tok.Expiry.UnixMilli(), refresh)
+			return s.sealedWrite(ctx, func(sl *calendar.Sealer, q *store.Queries) error {
+				refresh := ""
+				if tok.Refresh != "" {
+					refresh = sl.Seal(tok.Refresh)
+				}
+				_, err := q.SaveDriveAccess(ctx, t.subject, t.connectedAt, sl.Seal(tok.Access), tok.Expiry.UnixMilli(), refresh)
 				return err
 			})
 		},
@@ -435,7 +439,7 @@ func (s *Server) driveStatusBody(ctx context.Context, refresh bool) map[string]a
 	root, fromEnv := s.driveRoot(a)
 	out := map[string]any{
 		"configured": s.google() != nil, "connected": a != nil && a.Connected(), "email": nil,
-		"needsReconnect": a != nil && a.RevokedAt != nil, "rootFolderId": root, "rootFromEnv": fromEnv,
+		"needsReconnect": a != nil && (a.RevokedAt != nil || (a.Connected() && !grantBound(a.ClientID, s.google()))), "rootFolderId": root, "rootFromEnv": fromEnv,
 		"rootReachable": false, "rootName": nil, "sharedDrive": false, "canWrite": false,
 		"storage": s.storageKind(ctx), "usage": nil, "error": nil,
 	}
@@ -493,7 +497,7 @@ func (c *Ctx) driveConnect() error {
 		return fail(503, "not_configured", "Google OAuth is not configured (GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET)")
 	}
 	state, verifier := auth.RandomToken(32), auth.RandomToken(32)
-	for name, v := range map[string]string{"drive_google_state": state, "drive_google_verifier": verifier, "drive_google_user": c.User.ID} {
+	for name, v := range map[string]string{"drive_google_state": state, "drive_google_verifier": verifier, "drive_google_user": c.User.ID, "drive_google_client": g.ClientID} {
 		c.S.setCookie(c.W, c.S.hostPrefixed(name), v, c.S.now().Add(10*time.Minute), 600)
 	}
 	consent, err := url.Parse(g.ConsentURL(state, pkceChallenge(verifier)))
@@ -512,7 +516,8 @@ func (c *Ctx) driveCallback() error {
 	stored := c.cookie(c.S.hostPrefixed("drive_google_state"))
 	verifier := c.cookie(c.S.hostPrefixed("drive_google_verifier"))
 	user := c.cookie(c.S.hostPrefixed("drive_google_user"))
-	for _, n := range []string{"drive_google_state", "drive_google_verifier", "drive_google_user"} {
+	startedWith := c.cookie(c.S.hostPrefixed("drive_google_client"))
+	for _, n := range []string{"drive_google_state", "drive_google_verifier", "drive_google_user", "drive_google_client"} {
 		c.S.clearCookie(c.W, c.S.hostPrefixed(n))
 	}
 	back := func(reason string) error {
@@ -534,6 +539,9 @@ func (c *Ctx) driveCallback() error {
 	if g == nil {
 		return back("not_configured")
 	}
+	if c.S.bindsClient(startedWith, g) != nil {
+		return back("failed") // began under a client that was replaced since
+	}
 	tok, err := g.Exchange(c.Context(), v.Get("code"), verifier)
 	if err != nil {
 		return back("failed")
@@ -550,9 +558,12 @@ func (c *Ctx) driveCallback() error {
 		g.Revoke(c.Context(), tok.RefreshToken)
 		return back("scope_required")
 	}
-	a := store.DriveGoogleAccount{Subject: account.Sub, Email: account.Email, SealedRefresh: c.S.sealer().Seal(tok.RefreshToken),
-		SealedAccess: c.S.sealer().Seal(tok.AccessToken), ExpiresAt: c.S.nowMs() + tok.ExpiresIn*1000, ConnectedBy: &c.User.ID, ConnectedAt: c.S.nowMs()}
-	err = c.S.db.Write(c.Context(), func(q *store.Queries) error {
+	a := store.DriveGoogleAccount{Subject: account.Sub, Email: account.Email, ExpiresAt: c.S.nowMs() + tok.ExpiresIn*1000, ConnectedBy: &c.User.ID, ConnectedAt: c.S.nowMs(), ClientID: &g.ClientID}
+	err = c.S.sealedWrite(c.Context(), func(sl *calendar.Sealer, q *store.Queries) error {
+		if err := c.S.bindsClient(startedWith, g); err != nil {
+			return err
+		}
+		a.SealedRefresh, a.SealedAccess = sl.Seal(tok.RefreshToken), sl.Seal(tok.AccessToken)
 		if _, err := c.ownerIn(q); err != nil {
 			return err
 		}

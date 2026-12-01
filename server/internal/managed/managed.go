@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,7 +39,9 @@ const (
 const (
 	tempPrefix = ".tmp-"
 	fileMode   = 0o400
-	probeName  = ".tmp-writable"
+	// probePrefix starts the name of the file Writable creates to try the directory. Each
+	// call makes its own (os.CreateTemp), so concurrent checks never remove each other's.
+	probePrefix = tempPrefix + "writable-"
 )
 
 var names = []struct{ key, file string }{
@@ -100,15 +103,58 @@ func (d Dir) Writable() error {
 	if !info.IsDir() {
 		return errors.New("the managed secrets path is not a directory")
 	}
-	probe := filepath.Join(d.Path, probeName)
-	_ = os.Remove(probe)
-	f, err := os.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	f, err := os.CreateTemp(d.Path, probePrefix+"*")
 	if err != nil {
 		return errors.New("the managed secrets directory is not writable by the dashboard")
 	}
 	f.Close()
-	_ = os.Remove(probe)
+	_ = os.Remove(f.Name())
 	return nil
+}
+
+// openRegular opens p for reading without following a symlink and without blocking on a
+// FIFO, then checks the file it opened (not the name, which can be replaced in between) is
+// a regular file. A missing file is fs.ErrNotExist.
+func openRegular(p string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fs.ErrNotExist
+	}
+	if err != nil {
+		return nil, nil, errNotRegular
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errNotRegular
+	}
+	return f, info, nil
+}
+
+var errNotRegular = errors.New("not a regular file")
+
+// renameFile is os.Rename; tests replace it to make a rename fail.
+var renameFile = os.Rename
+
+// errNotRestored says a failed change could not put every earlier file back either: the
+// saved keys may now be mixed, and the owner must look at them (never "nothing changed").
+var errNotRestored = errors.New("a managed file could not be changed, and the earlier files could not all be put back; check every key of this connection in Settings, Connections")
+
+// readRegular reads a regular file of at most MaxSize bytes through openRegular.
+func readRegular(p string) ([]byte, os.FileInfo, error) {
+	f, info, err := openRegular(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	body, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(body) > MaxSize {
+		return nil, nil, errors.New("too large")
+	}
+	return body, info, nil
 }
 
 func (d Dir) path(key string) (string, error) {
@@ -134,17 +180,14 @@ func (d Dir) Read(key string) (value string, changed time.Time, ok bool, err err
 		return "", time.Time{}, false, err
 	}
 	name := filepath.Base(p)
-	// Lstat, not Stat: a symlink here is never followed.
-	info, err := os.Lstat(p)
+	// The file is opened first (never following a symlink) and the opened file is checked,
+	// so what is read is the file that was checked.
+	f, info, err := openRegular(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", time.Time{}, false, nil
 	}
-	if err != nil || !info.Mode().IsRegular() {
-		return "", time.Time{}, false, fmt.Errorf("managed file %s is not a regular file", name)
-	}
-	f, err := os.Open(p)
 	if err != nil {
-		return "", time.Time{}, false, fmt.Errorf("managed file %s cannot be read", name)
+		return "", time.Time{}, false, fmt.Errorf("managed file %s is not a regular file", name)
 	}
 	defer f.Close()
 	body, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
@@ -200,16 +243,16 @@ func (d Dir) Write(values map[string]string) (undo func() error, err error) {
 			return nil, fmt.Errorf("the value for %s is empty or too large", key)
 		}
 		p := prior{path: final}
-		if info, err := os.Lstat(final); err == nil {
-			if !info.Mode().IsRegular() {
-				cleanup()
-				return nil, fmt.Errorf("managed file %s is not a regular file", filepath.Base(final))
-			}
-			if p.body, err = os.ReadFile(final); err != nil {
-				cleanup()
-				return nil, fmt.Errorf("managed file %s cannot be read", filepath.Base(final))
-			}
-			p.exist = true
+		switch body, _, err := readRegular(final); {
+		case err == nil:
+			p.body, p.exist = body, true
+		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, errNotRegular):
+			cleanup()
+			return nil, fmt.Errorf("managed file %s is not a regular file", filepath.Base(final))
+		default:
+			cleanup()
+			return nil, fmt.Errorf("managed file %s cannot be read", filepath.Base(final))
 		}
 		before = append(before, p)
 		tmp, err := stage(d.Path, []byte(value+"\n"))
@@ -238,14 +281,18 @@ func (d Dir) Write(values map[string]string) (undo func() error, err error) {
 		return first
 	}
 	for i, s := range staged {
-		if err := os.Rename(s.tmp, s.final); err != nil {
+		if err := renameFile(s.tmp, s.final); err != nil {
 			cleanup()
-			_ = restore(i)
+			if rerr := restore(i); rerr != nil {
+				return nil, errNotRestored
+			}
 			return nil, errors.New("a managed file could not be replaced")
 		}
 	}
 	if err := syncDir(d.Path); err != nil {
-		_ = restore(len(staged))
+		if rerr := restore(len(staged)); rerr != nil {
+			return nil, errNotRestored
+		}
 		return nil, errors.New("the managed secrets directory could not be flushed")
 	}
 	return func() error { return restore(len(staged)) }, nil
@@ -263,20 +310,20 @@ func (d Dir) Remove(keys ...string) (undo func() error, err error) {
 		if err != nil {
 			return nil, err
 		}
-		info, err := os.Lstat(p)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("managed file %s cannot be read", filepath.Base(p))
-		}
 		pr := prior{path: p, exist: true}
-		if info.Mode().IsRegular() {
-			if pr.body, err = os.ReadFile(p); err != nil {
-				return nil, fmt.Errorf("managed file %s cannot be read", filepath.Base(p))
+		body, _, err := readRegular(p)
+		switch {
+		case err == nil:
+			pr.body = body
+		case errors.Is(err, fs.ErrNotExist):
+			if _, lerr := os.Lstat(p); errors.Is(lerr, fs.ErrNotExist) {
+				continue
 			}
-		} else {
+			pr.exist = false // a dangling symlink is removed, never restored
+		case errors.Is(err, errNotRegular):
 			pr.exist = false // a stray symlink or directory is removed, never restored
+		default:
+			return nil, fmt.Errorf("managed file %s cannot be read", filepath.Base(p))
 		}
 		before = append(before, pr)
 	}
@@ -297,12 +344,16 @@ func (d Dir) Remove(keys ...string) (undo func() error, err error) {
 	}
 	for _, p := range before {
 		if err := os.Remove(p.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			_ = restore()
+			if rerr := restore(); rerr != nil {
+				return nil, errNotRestored
+			}
 			return nil, errors.New("a managed file could not be removed")
 		}
 	}
 	if err := syncDir(d.Path); err != nil {
-		_ = restore()
+		if rerr := restore(); rerr != nil {
+			return nil, errNotRestored
+		}
 		return nil, errors.New("the managed secrets directory could not be flushed")
 	}
 	return restore, nil
@@ -348,7 +399,7 @@ func put(dir string, p prior) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, p.path); err != nil {
+	if err := renameFile(tmp, p.path); err != nil {
 		_ = os.Remove(tmp)
 		return errors.New("a managed file could not be restored")
 	}

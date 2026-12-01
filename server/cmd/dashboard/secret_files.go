@@ -68,12 +68,17 @@ func hostSettings(getenv func(string) string) (func(string) string, error) {
 	if getenv("GOOGLE_SERVICE_ACCOUNT_JSON") != "" {
 		return nil, errors.New("GOOGLE_SERVICE_ACCOUNT_JSON must be set as GOOGLE_SERVICE_ACCOUNT_JSON_FILE, a path to the key file")
 	}
+	// The token sealing key opens every stored Google token: a file only, never a variable
+	// that `docker inspect` or compose output would show.
+	if getenv("TOKEN_SEALING_KEY") != "" {
+		return nil, errors.New("TOKEN_SEALING_KEY must be set as TOKEN_SEALING_KEY_FILE, a path to the key file")
+	}
 	// The Access sync token can edit who gets past Cloudflare: it is read from a file only.
 	if getenv("CLOUDFLARE_ACCESS_SYNC_TOKEN") != "" {
 		return nil, errors.New("CLOUDFLARE_ACCESS_SYNC_TOKEN must be set as CLOUDFLARE_ACCESS_SYNC_TOKEN_FILE, a path to the token file")
 	}
 	values := map[string]string{}
-	for _, key := range []string{"DEV_AUTH_KEY", "DISCORD_CLIENT_SECRET", "DISCORD_WEBHOOK_URL", "DISCORD_BOT_TOKEN", "SMTP_USERNAME", "SMTP_PASSWORD", "GOOGLE_OAUTH_CLIENT_SECRET", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCESS_SYNC_TOKEN", "GOOGLE_SERVICE_ACCOUNT_JSON"} {
+	for _, key := range []string{"DEV_AUTH_KEY", "DISCORD_CLIENT_SECRET", "DISCORD_WEBHOOK_URL", "DISCORD_BOT_TOKEN", "SMTP_USERNAME", "SMTP_PASSWORD", "GOOGLE_OAUTH_CLIENT_SECRET", "TOKEN_SEALING_KEY", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCESS_SYNC_TOKEN", "GOOGLE_SERVICE_ACCOUNT_JSON"} {
 		path := getenv(key + "_FILE")
 		if path == "" {
 			continue

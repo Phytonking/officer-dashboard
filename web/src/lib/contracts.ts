@@ -1356,7 +1356,8 @@ export const OnboardingCompleteResponse = z.object({ user: CurrentUser, onboardi
 export const CalendarSettings = z.object({
   mode: DeliveryMode, hasProfile: z.boolean(), activeEmail: z.string().nullable(),
   ics: z.object({ configured: z.boolean() }),
-  google: z.object({ configured: z.boolean(), connected: z.boolean(), accountEmail: z.string().nullable(), connectedAt: IsoDateTime.nullable() }),
+  /** needsReconnect: the grant was issued by an OAuth client the dashboard no longer uses; Google refuses it until the officer connects again. */
+  google: z.object({ configured: z.boolean(), connected: z.boolean(), accountEmail: z.string().nullable(), connectedAt: IsoDateTime.nullable(), needsReconnect: z.boolean() }),
 });
 export type CalendarSettings = z.infer<typeof CalendarSettings>;
 export const CalendarModeRequest = z.object({ mode: DeliveryMode });
@@ -1530,12 +1531,15 @@ export const ConnectionTest = z.object({ok: z.boolean(), message: z.string()});
 export type ConnectionTest = z.infer<typeof ConnectionTest>;
 /** Field name to pasted value; every field of the connection is required. */
 export const ConnectionValues = z.record(z.string().min(1).max(64), z.string().min(1).max(262144));
-/** force saves although the test failed ("save anyway"); it never bypasses the format checks. */
-export const ConnectionPutBody = z.object({values: ConnectionValues, force: z.boolean().optional()});
+/** force saves although the test failed ("save anyway"); it never bypasses the format checks. reconnect confirms that connected Google accounts whose tokens the new client cannot open must reconnect (refused with 409 reason `reconnect_required` otherwise). */
+export const ConnectionPutBody = z.object({values: ConnectionValues, force: z.boolean().optional(), reconnect: z.boolean().optional()});
+/** reconnect=true confirms removing the only Google OAuth client although connected Google accounts then must reconnect. */
+export const ConnectionDeleteQuery = z.object({reconnect: z.enum(['true']).optional()});
 /** Without values, the test checks what is in effect now. */
 export const ConnectionTestBody = z.object({values: ConnectionValues.optional()});
-export const ConnectionSaved = z.object({connection: Connection, test: ConnectionTest});
-export const ConnectionCleared = z.object({connection: Connection});
+/** reconnectRequired: connected Google accounts that must reconnect after a confirmed change (0 normally). */
+export const ConnectionSaved = z.object({connection: Connection, test: ConnectionTest, reconnectRequired: z.number().int().min(0)});
+export const ConnectionCleared = z.object({connection: Connection, reconnectRequired: z.number().int().min(0)});
 
 type Auth = 'owner' | 'leadership' | 'public' | 'officer' | 'director' | 'portal' | 'portal:builder' | 'portal:mentor' | `token:${(typeof SERVICE_TOKEN_SCOPES)[number]}`;
 interface EndpointSpec {
@@ -1825,7 +1829,7 @@ export type Program = z.infer<typeof Program>;
 export const ProgramsResponse = z.object({programs: z.array(Program)});
 export const ProgramResponse = z.object({program: Program});
 export const ProgramTracksResponse = z.object({tracks: z.array(ProgramTrack)});
-/** needsReconnect: the org refresh token was revoked. lastSyncError: the last failed pass (null when healthy). */
+/** needsReconnect: the org refresh token was revoked, or was issued by an OAuth client the dashboard no longer uses. lastSyncError: the last failed pass (null when healthy). */
 export const OrgGoogleStatus = z.object({configured: z.boolean(), connected: z.boolean(), email: z.string().nullable(), needsReconnect: z.boolean(), lastSyncError: z.string().nullable()});
 export type OrgGoogleStatus = z.infer<typeof OrgGoogleStatus>;
 /** Owners' view of file storage (server/internal/api/drive.go). Never carries tokens. */
@@ -1865,7 +1869,7 @@ export const ENDPOINTS = {
   setupStatus: {method:'GET', path:'/api/setup/status', auth:'owner', response:SetupStatus},
   connectionsList: {method:'GET', path:'/api/settings/connections', auth:'owner', response:ConnectionsResponse},
   connectionPut: {method:'PUT', path:'/api/settings/connections/:name', auth:'owner', body:ConnectionPutBody, response:ConnectionSaved},
-  connectionDelete: {method:'DELETE', path:'/api/settings/connections/:name', auth:'owner', response:ConnectionCleared},
+  connectionDelete: {method:'DELETE', path:'/api/settings/connections/:name', auth:'owner', query:ConnectionDeleteQuery, response:ConnectionCleared},
   connectionTest: {method:'POST', path:'/api/settings/connections/:name/test', auth:'owner', body:ConnectionTestBody, response:ConnectionTest},
   driveStatus: {method:'GET', path:'/api/settings/drive/status', auth:'owner', query:DriveStatusQuery, response:DriveStatus},
   driveConnect: {method:'GET', path:'/api/settings/drive/connect', auth:'owner', response:'redirect'},
