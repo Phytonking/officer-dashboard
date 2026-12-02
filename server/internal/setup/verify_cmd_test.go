@@ -215,7 +215,7 @@ func TestVerifyHealthyInstallIsAllOK(t *testing.T) {
 		"Host files:", "Services:", "Dashboard and Access:", "Backups:", "Service tokens:", "Discord:",
 		"the site without signing in: Access stops it (HTTP 302 to https://club.cloudflareaccess.com/cdn-cgi/access/login/dash.club.example)",
 		"backup store without Access credentials: Access stops it", `backup store without the bearer: the Worker's 401 {"error":"unauthorized"}`,
-		"backup Worker revision: revision 3", "last backup: 2026-11-28 11:20 UTC (40m0s ago)", "officer-dashboard services: expires on 2027-09-24, in 300 days",
+		"backup Worker revision: revision 4", "last backup: 2026-11-28 11:20 UTC (40m0s ago)", "officer-dashboard services: expires on 2027-09-24, in 300 days",
 		"client ID and secret: accepted", "dashboard: running healthy",
 		"POST /api/ingest/luma", "Access let the service token through",
 		"Access sync:", "state: off: not configured in dashboard.env (it is optional)",
@@ -247,6 +247,24 @@ func TestVerifyHealthyInstallIsAllOK(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(v.discord.Requests(), " "), "webhook") {
 		t.Error("verify did more than check the client credentials with Discord")
+	}
+}
+
+func TestVerifyInviteBotMembership(t *testing.T) {
+	v := newVerifyInstall(t)
+	v.discord.BotAppID = "123456789012345699"
+	// A key saved in Settings takes precedence over the host token.
+	v.edit("dashboard.env", "APP_URL=", "DISCORD_BOT_TOKEN=unused-host-token\nAPP_URL=")
+	v.write("secrets/app-managed/discord-bot-token", v.discord.BotToken, 0400)
+	v.secrets = append(v.secrets, v.discord.BotToken)
+	r := v.run()
+	if r.code != 1 || !strings.Contains(r.stdout, "the bot is in no server") || !strings.Contains(r.stdout, discord.InviteURL(v.discord.BotAppID)) {
+		t.Fatal("missing zero-server finding or correct invite link")
+	}
+	v.discord.InGuild = true
+	r = v.run()
+	if r.code != 0 || !strings.Contains(r.stdout, "invite DMs: the bot belongs to a server") {
+		t.Fatal("joined bot failed verification")
 	}
 }
 

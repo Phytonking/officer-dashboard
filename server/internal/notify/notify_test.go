@@ -56,3 +56,53 @@ func TestFieldsSkipBlankAndTruncate(t *testing.T) {
 		t.Errorf("fields %+v", f)
 	}
 }
+
+func TestInviteDMRefusalExplainsServerMembership(t *testing.T) {
+	for _, body := range []string{`{"code":50007,"message":"private"}`, "private"} {
+		hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, body)
+		}))
+		bot := NewDiscordBot("synthetic-private-token")
+		bot.BaseURL = hook.URL
+		err := bot.SendDM(context.Background(), "123", "private invite")
+		hook.Close()
+		if err == nil {
+			t.Fatal("refused DM reported success")
+		}
+		for _, part := range []string{"server", "members", "copy the invite link"} {
+			if !strings.Contains(strings.ToLower(err.Error()), part) {
+				t.Errorf("missing advice %q", part)
+			}
+		}
+		if strings.Contains(err.Error(), "private") {
+			t.Fatal("exposed private data")
+		}
+	}
+}
+
+func TestWebhookConfirmationAndRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{200, `{"id":"123"}`, true}, {200, `{"token":"sentinel"}`, false}, {204, "", false}, {429, "sentinel", false}, {302, "sentinel", false},
+	} {
+		hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("wait") != "true" || r.URL.Query().Get("thread_id") != "123" {
+				t.Error("lost webhook query settings")
+			}
+			w.WriteHeader(tc.status)
+			io.WriteString(w, tc.body)
+		}))
+		err := PostContent(context.Background(), hook.Client(), hook.URL+"/sentinel?thread_id=123", "test")
+		hook.Close()
+		if (err == nil) != tc.ok {
+			t.Fatalf("HTTP %d: unexpected confirmation result", tc.status)
+		}
+		if err != nil && strings.Contains(err.Error(), "sentinel") {
+			t.Fatal("webhook secret in error")
+		}
+	}
+}

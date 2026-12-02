@@ -3,6 +3,7 @@ package plan
 import (
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -73,7 +74,7 @@ func complete(d Desired) Observed {
 		Triggers: []string{"reserve"}, Applied: []string{"0001.sql", "0002.sql"}, Definitions: migratedDefinitions(d)}
 	o.Worker = Worker{Seen: Seen{Found: true, ID: d.Worker.Script}, D1BindingID: "d1-uuid", Secrets: []string{"BACKUP_BEARER_SECRET"}, WorkersDev: no(), PreviewURLs: no(),
 		CompatibilityDate: d.Worker.CompatibilityDate, CompatibilityFlags: d.Worker.CompatibilityFlags, HasModules: yes(),
-		Revision: "3", SetupUpload: true,
+		Revision: "4", SetupUpload: true,
 		Domain: WorkerDomain{Seen: Seen{Found: true, ID: "wd1"}, Service: d.Worker.Script}}
 	return o
 }
@@ -258,7 +259,7 @@ func TestDiffTable(t *testing.T) {
 		{"no worker means version create", func(o *Observed) { o.Worker = Worker{} }, "worker.version", Create, ""},
 		{"worker deployed without setup's label", func(o *Observed) { o.Worker.Revision = "" }, "worker.version", Unknowable, "alerts if the Worker is ever too old"},
 		{"worker older than this image", func(o *Observed) { o.Worker.Revision = "1" }, "worker.version", Drift, "never uploads over an existing Worker"},
-		{"worker newer than this image", func(o *Observed) { o.Worker.Revision = "4" }, "worker.version", Drift, "newer than"},
+		{"worker newer than this image", func(o *Observed) { o.Worker.Revision = strconv.Itoa(desired(t).Worker.Revision + 1) }, "worker.version", Drift, "newer than"},
 		{"worker label not a number", func(o *Observed) { o.Worker.Revision = "x" }, "worker.version", Drift, "not a revision"},
 		{"no D1 means migrations create", func(o *Observed) { o.D1 = Seen{} }, "d1.migrations", Create, ""},
 		{"dry run cannot list D1 tables", func(o *Observed) { o.D1Tables = Tables{} }, "d1.migrations", Unknowable, "a dry run does not send"},
