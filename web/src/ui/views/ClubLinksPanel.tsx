@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api } from '../../lib/api/client';
 import type { ClubSettings, CurrentUser } from '../../lib/contracts';
 import { can } from '../../lib/session';
-import { Section } from '../components/kit';
+import { SettingsSection as Section } from '../components/SettingsSection';
 
 export function ClubLinksPanel({ me }: { me: CurrentUser }) {
   const [settings, setSettings] = useState<ClubSettings | null>(null);
@@ -22,7 +22,7 @@ export function ClubLinksPanel({ me }: { me: CurrentUser }) {
       setNote('Club links saved.');
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  return <Section title="club links" id="club-links">
+  return <Section title="Club links" id="club-links" summary={settings ? `${[settings.websiteUrl, settings.notionUrl, settings.driveUrl].filter(Boolean).length} club links` : "Shared links"} attention={error ? "Could not load or save links" : undefined}>
     <p class="small muted">Shared on everyone’s Links widget. People with the Organization settings permission manage these URLs. Leave Notion or Google Drive blank to remove its link; a blank website restores the club website.</p>
     {error && <p role="alert">{error} <button class="btn" onClick={load}>Retry</button></p>}
     {settings && (can(me, 'organization_settings') ? <form class="form" onSubmit={save}>

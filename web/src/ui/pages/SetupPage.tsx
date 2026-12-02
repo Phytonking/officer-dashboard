@@ -1,8 +1,8 @@
-import { useEffect } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
+import { SettingsSection } from '../components/SettingsSection';
 import type { SetupStep } from '../../lib/contracts';
 import { useApi } from '../../lib/api/useApi';
 import { can, type CurrentUser } from '../../lib/session';
-import { Gate } from '../shell/Gate';
 import { Section } from '../components/kit';
 import { ErrorState, Loading } from '../components/states';
 import { SignInListSetup } from '../views/AccessSyncPanel';
@@ -10,23 +10,20 @@ import { ConnectionsPanel, ManagedOnServer } from '../views/ConnectionsPanel';
 import { DrivePanel } from '../views/DrivePanel';
 import { OrgGooglePanel } from '../views/OrgGooglePanel';
 
-/**
- * While organization setup is unfinished the owner is kept on /org-setup, except for this
- * page, which they may need (Google accounts, the install steps). It says so and links back.
- */
-function SetupUnfinishedNotice() {
-  const me = useApi('me');
-  if (me.status !== 'ready' || !me.data.orgSetupRequired) return null;
-  return (
-    <p class="notice notice--info" role="status" data-org-setup-unfinished>
-      Organization setup is not finished, so the other pages are not open yet. <a href="/org-setup">Return to organization setup</a>
-    </p>
-  );
-}
-
-function Setup({ me }: { me: CurrentUser }) {
-  if (!can(me, 'manage_connections')) return <p class="notice">Opening Setup requires Manage connections.</p>;
-  return <>{me.isOwner && <SetupUnfinishedNotice />}<SetupChecklist me={me} /></>;
+export function AdvancedSettings({ me, children }: { me: CurrentUser; children?: ComponentChildren }) {
+  const manager = can(me, 'manage_connections');
+  const status = useApi('setupStatus', {}, null, manager);
+  const drive = status.data?.integrations.find((item) => item.key === 'drive');
+  const todo = status.data?.steps.filter((step) => step.state === 'todo').length;
+  const problem = status.data?.integrations.find((item) => item.state === 'error');
+  const attention = status.status === 'error' ? 'Install status unavailable' : problem ? problem.label + ' needs attention' : todo ? `${todo} install ${todo === 1 ? 'step' : 'steps'} to do` : undefined;
+  return <SettingsSection id="advanced" title="Advanced" summary={manager ? (drive ? 'Drive ' + drive.state : 'Connections and install checks') : 'Dashboard tour and welcome intro'} attention={attention}>
+    {me.orgSetupRequired && <p class="notice notice--info" role="status" data-org-setup-unfinished>
+      Organization setup is unfinished. <a href="/org-setup">Return to organization setup</a>
+    </p>}
+    {manager && <SetupChecklist me={me} status={status} />}
+    {children}
+  </SettingsSection>;
 }
 
 /** Shown in the two Connections tables instead of as their own sections. */
@@ -79,11 +76,7 @@ export function InstallSteps({ steps }: { steps: SetupStep[] }) {
   );
 }
 
-function SetupChecklist({ me }: { me: CurrentUser }) {
-  const status = useApi('setupStatus');
-  useEffect(() => {
-    if (status.status === 'ready' && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' });
-  }, [status.status]);
+function SetupChecklist({ me, status }: { me: CurrentUser; status: ReturnType<typeof useApi<'setupStatus'>> }) {
   return <div class="stack settings settings--ledger">
     <p class="page-sub">Review integration status and manage the dashboard’s Google accounts.</p>
     <div><button type="button" class="btn" onClick={status.reload}>Refresh status</button></div>
@@ -106,8 +99,4 @@ function SetupChecklist({ me }: { me: CurrentUser }) {
         <Section key="install-steps" title="Install steps" id="install-steps"><InstallSteps steps={status.data.steps} /></Section>,
       ]}
   </div>;
-}
-
-export default function SetupPage() {
-  return <Gate label="setup">{(me) => <Setup me={me} />}</Gate>;
 }

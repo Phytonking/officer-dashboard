@@ -98,6 +98,7 @@ test('sign-out (form post) and the OAuth links leave without violations', async 
   await settle(page);
   // Google Calendar connect is a link: a top-level navigation to the server, which redirects
   // to Google when configured (otherwise it answers on this origin).
+  await page.locator('#calendar button').click();
   const connect = page.locator('a[href*="/api/me/calendar/google/connect"]').first();
   if (await connect.count()) {
     const [res] = await Promise.all([page.waitForResponse((r) => r.url().includes('/calendar/google/connect')), connect.click()]);
@@ -105,6 +106,7 @@ test('sign-out (form post) and the OAuth links leave without violations', async 
     await page.goto('/settings');
     await settle(page);
   }
+  await page.locator('#profile button').click();
   await page.getByRole('button', { name: /sign out/i }).first().click();
   await expect(page).toHaveURL(/\/login/);
   // Discord sign-in is a link to /auth/login, which redirects to discord.com when configured.

@@ -10,9 +10,10 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, ApiCallError, permissions, PERMISSIONS_EVENT, redirectToLogin } from './api/client';
 import type { CurrentUser as ApiUser, Permission } from './contracts';
+import { settingsSection, settingsTarget } from './settingsSections';
 import { initTimezone } from './timezone';
 
-export type CurrentUser = ApiUser & { permissions?: readonly Permission[] };
+export type CurrentUser = ApiUser & { orgSetupRequired?: boolean; permissions?: readonly Permission[] };
 
 export function can(me: CurrentUser | null | undefined, permission: Permission): boolean {
   return !!me && (me.isOwner || (me.permissions?.includes(permission) ?? false));
@@ -39,7 +40,7 @@ function setupRedirect({ user, onboarding, orgSetupRequired }: { user: ApiUser; 
   const path = here();
   if (orgSetupRequired && user.isOwner) {
     // The owner can still open the Setup page (Google accounts, install steps): it links back.
-    if (path === ORG_SETUP || path === SETUP) return null;
+    if (path === ORG_SETUP || path === SETUP || (path === '/settings' && settingsSection(settingsTarget()) === 'advanced')) return null;
     return ORG_SETUP;
   }
   if (onboarding && path !== ONBOARDING && path !== ORG_SETUP) return ONBOARDING;
@@ -49,7 +50,7 @@ function setupRedirect({ user, onboarding, orgSetupRequired }: { user: ApiUser; 
 export function loadMe(): Promise<CurrentUser> {
   mePromise ??= api('me')
     .then(async (me) => {
-      const user: CurrentUser = { ...me.user, permissions: me.permissions };
+      const user: CurrentUser = { ...me.user, orgSetupRequired: me.orgSetupRequired, permissions: me.permissions };
       await initTimezone();
       current = user;
       permissions.accept(me);
@@ -97,7 +98,7 @@ export function refreshMe(): Promise<void> {
   lastCheck = Date.now();
   refreshing = api('me')
     .then((me) => {
-      const user: CurrentUser = { ...me.user, permissions: me.permissions };
+      const user: CurrentUser = { ...me.user, orgSetupRequired: me.orgSetupRequired, permissions: me.permissions };
       // The version also moves when a team the viewer is on changes without changing what the
       // viewer may do (an owner editing their own team): only a real change remounts the page.
       const changed = permissions.accept(me) && !sameAccess(user, current);
