@@ -12,9 +12,11 @@ async function mockSettings(page: Page, access: Access, unfinished = false) {
     '/api/me/prefs': { timezoneMode: 'club', timezone: '', effectiveTimezone: 'UTC', widgetLayout: [] },
     '/api/club/settings': { orgName: 'Sample club', clubTimezone: 'UTC', location: 'Seattle' },
     '/api/subteams': { subteams: [{ id: 'events', name: 'Events', members: 2, handlesDesign: false, permissions: [] }] },
+    '/api/settings/backups': { d1Schedule: 'daily', d1UtcHour: 17, driveSchedule: 'monthly' },
     '/api/setup/status': {
       integrations: [{ key: 'drive', label: 'Google Drive', state: 'missing', action: 'connect', detail: 'A'.repeat(200), docs: 'https://example.org' }],
-      steps: [{ key: 'owner', label: 'Owner', state: 'todo', detail: 'Review the install', command: 'scripts/setup verify' }],
+      steps: [{ key: 'owner', label: 'Owner', state: 'todo', detail: 'Review the install', command: 'scripts/setup verify' },
+        { key: 'backups', label: 'Backups', state: 'done', detail: 'The last backup succeeded 2026-12-02 03:00 UTC.', command: 'scripts/setup verify' }],
     },
   };
   await page.route('**/api/**', async (route) => {
@@ -61,6 +63,8 @@ for (const access of ['manager', 'officer'] as const) {
     else {
       await expect(page.locator('#install-steps')).toHaveCount(0);
       expect(requests).not.toContain('/api/setup/status');
+      expect(requests).not.toContain('/api/settings/backups');
+      await expect(page.getByLabel('Cloudflare D1 backups')).toHaveCount(0);
     }
     await expect(page.locator('#connections, [data-nav="setup"]')).toHaveCount(0);
     expect(requests).not.toContain('/api/settings/connections');
@@ -73,5 +77,50 @@ test('an unfinished install can reach the checks and return to its wizard', asyn
   await expect(page.locator('#install-steps')).toBeVisible();
   await expect(page.locator('[data-org-setup-unfinished] a')).toHaveAttribute('href', '/org-setup');
   await expect(page.locator('#profile')).toHaveCount(0);
+});
+
+test('a connection manager can retry and save backup schedules without changing the configured UTC hour', async ({ page }) => {
+  await mockSettings(page, 'manager');
+  let saved = { d1Schedule: 'daily', d1UtcHour: 17, driveSchedule: 'monthly' };
+  let rejectSave = true;
+  await page.route('**/api/settings/backups', async route => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({ d1Schedule: '6h', driveSchedule: 'weekly' });
+      if (rejectSave) {
+        rejectSave = false;
+        await route.fulfill({ status: 503, json: { error: 'unavailable' } });
+        return;
+      }
+      saved = { ...saved, ...body };
+    }
+    await route.fulfill({ json: saved });
+  });
+  await page.goto('/settings#backups');
+  const d1 = page.getByLabel('Cloudflare D1 backups');
+  const drive = page.getByLabel('Google Drive copies');
+  const save = page.getByRole('button', { name: 'Save backup schedule' });
+  await expect(d1).toHaveValue('daily');
+  await expect(drive).toHaveValue('monthly');
+  await expect(save).toBeDisabled();
+  await expect(d1).toHaveAccessibleDescription(/24 hours/);
+  await expect(page.locator('#backups').locator('xpath=ancestor::section[1]')).toContainText('2026-12-02 03:00 UTC');
+  await d1.selectOption('hourly');
+  await expect(d1).toHaveAccessibleDescription(/1 hour of changes/);
+  await drive.selectOption('off');
+  await expect(drive).toHaveAccessibleDescription(/copies are off/);
+  await d1.selectOption('6h');
+  await expect(d1).toHaveAccessibleDescription(/6 hours/);
+  await drive.selectOption('weekly');
+  await save.click();
+  await expect(save.locator('xpath=ancestor::form').getByRole('alert')).toBeVisible();
+  await expect(page.locator('#advanced button')).toContainText('D1 backups daily');
+  await save.click();
+  await expect(page.getByText('Backup schedule saved.')).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(page.locator('#advanced button')).toContainText('D1 backups every 6 hours');
+  await page.reload();
+  await expect(d1).toHaveValue('6h');
+  await expect(drive).toHaveValue('weekly');
 });
 

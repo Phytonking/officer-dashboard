@@ -8,20 +8,23 @@ import { ErrorState, Loading } from '../components/states';
 import { SignInListSetup } from '../views/AccessSyncPanel';
 import { ConnectionsPanel, ManagedOnServer } from '../views/ConnectionsPanel';
 import { DrivePanel } from '../views/DrivePanel';
+import { BackupScheduleForm } from '../views/BackupScheduleForm';
 import { OrgGooglePanel } from '../views/OrgGooglePanel';
 
 export function AdvancedSettings({ me, children }: { me: CurrentUser; children?: ComponentChildren }) {
   const manager = can(me, 'manage_connections');
   const status = useApi('setupStatus', {}, null, manager);
+  const backups = useApi('backupSettingsGet', {}, null, manager);
   const drive = status.data?.integrations.find((item) => item.key === 'drive');
   const todo = status.data?.steps.filter((step) => step.state === 'todo').length;
   const problem = status.data?.integrations.find((item) => item.state === 'error');
   const attention = status.status === 'error' ? 'Install status unavailable' : problem ? problem.label + ' needs attention' : todo ? `${todo} install ${todo === 1 ? 'step' : 'steps'} to do` : undefined;
-  return <SettingsSection id="advanced" title="Advanced" summary={manager ? (drive ? 'Drive ' + drive.state : 'Connections and install checks') : 'Dashboard tour and welcome intro'} attention={attention}>
+  const summary = [drive && 'Drive ' + drive.state, backups.data && 'D1 backups ' + (backups.data.d1Schedule === '6h' ? 'every 6 hours' : backups.data.d1Schedule)].filter(Boolean).join(' · ');
+  return <SettingsSection id="advanced" title="Advanced" summary={manager ? summary || 'Connections and install checks' : 'Dashboard tour and welcome intro'} attention={attention ?? (backups.status === 'error' ? 'Backup schedule unavailable' : undefined)}>
     {me.orgSetupRequired && <p class="notice notice--info" role="status" data-org-setup-unfinished>
       Organization setup is unfinished. <a href="/org-setup">Return to organization setup</a>
     </p>}
-    {manager && <SetupChecklist me={me} status={status} />}
+    {manager && <SetupChecklist me={me} status={status} backups={backups} />}
     {children}
   </SettingsSection>;
 }
@@ -76,10 +79,17 @@ export function InstallSteps({ steps }: { steps: SetupStep[] }) {
   );
 }
 
-function SetupChecklist({ me, status }: { me: CurrentUser; status: ReturnType<typeof useApi<'setupStatus'>> }) {
+function SetupChecklist({ me, status, backups }: { me: CurrentUser; status: ReturnType<typeof useApi<'setupStatus'>>; backups: ReturnType<typeof useApi<'backupSettingsGet'>> }) {
   return <div class="stack settings settings--ledger">
     <p class="page-sub">Review integration status and manage the dashboard’s Google accounts.</p>
     <div><button type="button" class="btn" onClick={status.reload}>Refresh status</button></div>
+    <Section title="Backup schedule" id="backups">
+      {backups.status === 'loading' ? <Loading rows={2} label="Loading backup schedule" /> :
+        backups.status === 'error' ? <ErrorState error={backups.error} onRetry={backups.reload} /> :
+        <BackupScheduleForm saved={backups.data} onSaved={backups.set} />}
+      <p class="field-hint">{status.data?.steps.find(step => step.key === 'backups')?.detail ??
+        (status.status === 'loading' ? 'Checking the last backup…' : 'Last successful backup time unavailable.')}</p>
+    </Section>
     {me.isOwner && <Section title="Connections" id="connections"><ConnectionsPanel /></Section>}
     {status.status === 'loading' ? <Loading rows={5} label="Loading integration status" /> : status.status === 'error' ?
       <ErrorState error={status.error} onRetry={status.reload} /> : [

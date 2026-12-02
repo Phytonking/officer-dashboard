@@ -1,4 +1,4 @@
-const setupSections = new Set(['connections', 'managed-on-server', 'drive', 'org-calendar', 'sign-in-list', 'install-steps',
+const setupSections = new Set(['connections', 'managed-on-server', 'drive', 'backups', 'org-calendar', 'sign-in-list', 'install-steps',
   'discord-login', 'smtp', 'cloudflare', 'd1-backups', 'bootstrap-owner', 'sealing-key']);
 
 export function settingsTarget() {
