@@ -71,18 +71,18 @@ func TestRestoreRoundTrip(t *testing.T) {
 	drive := testDrive(fake)
 	outbox := filepath.Join(t.TempDir(), "drive-outbox")
 	published := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
-	writeOutbox(t, outbox, "dashboard-2026-11-20.db.gz.age", ciphertext, published)
+	writeOutbox(t, outbox, "dashboard-2026-11.db.gz.age", ciphertext, published)
 	svc := &Service{Drive: staticDrive(drive), Outbox: outbox, Now: func() time.Time { return published.Add(time.Hour) }}
 	if err := svc.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 
 	output := filepath.Join(t.TempDir(), "restored.db.gz.age")
-	b, err := Restore(ctx, drive, RestoreOptions{Latest: true, Kind: "daily", Output: output})
+	b, err := Restore(ctx, drive, RestoreOptions{Latest: true, Output: output})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Entry.Name != "dashboard-2026-11-20.db.gz.age" {
+	if b.Entry.Name != "dashboard-2026-11.db.gz.age" {
 		t.Fatalf("restored %s", b.Entry.Name)
 	}
 	// Decrypt offline with the identity, gunzip, and check SQLite integrity.
@@ -175,12 +175,12 @@ func TestRestoreSelectionAndNoOverwrite(t *testing.T) {
 		t.Fatalf("latest: %+v, %v", latest.Entry.Name, err)
 	}
 	// --name picks an exact file.
-	named, err := Restore(ctx, drive, RestoreOptions{Name: "dashboard-2026-11-19.db.gz.age", Kind: "daily", Output: filepath.Join(dir, "named.age")})
+	named, err := Restore(ctx, drive, RestoreOptions{Name: "dashboard-2026-11-19.db.gz.age", Output: filepath.Join(dir, "named.age")})
 	if err != nil || named.Entry.Name != "dashboard-2026-11-19.db.gz.age" {
 		t.Fatalf("named: %+v, %v", named.Entry.Name, err)
 	}
 	// Monthly restores come from the monthly folder.
-	monthly, err := Restore(ctx, drive, RestoreOptions{Latest: true, Kind: "monthly", Output: filepath.Join(dir, "monthly.age")})
+	monthly, err := Restore(ctx, drive, RestoreOptions{Latest: true, Output: filepath.Join(dir, "monthly.age")})
 	if err != nil || monthly.Entry.Name != "dashboard-2026-11.db.gz.age" {
 		t.Fatalf("monthly: %+v, %v", monthly.Entry.Name, err)
 	}

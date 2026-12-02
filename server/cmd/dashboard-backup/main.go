@@ -31,8 +31,11 @@ import (
 	"filippo.io/age"
 	sqlite "github.com/mattn/go-sqlite3"
 
+	"officerdashboard/internal/backupcadence"
 	"officerdashboard/internal/backupstatus"
+	"officerdashboard/internal/drivebackup"
 	discord "officerdashboard/internal/notify"
+	"officerdashboard/internal/store"
 )
 
 const chunkSize = 1900000
@@ -227,7 +230,7 @@ func (s *sink) download(m snapshot, path string) error {
 	// A hard link publishes the verified inode atomically without replacing a destination.
 	return os.Link(temporary, path)
 }
-func (s *sink) upload(path, kind string) (snapshot, error) {
+func (s *sink) upload(path, kind string, schedule backupcadence.D1) (snapshot, error) {
 	sha, size, err := digest(path)
 	if err != nil {
 		return snapshot{}, err
@@ -238,15 +241,23 @@ func (s *sink) upload(path, kind string) (snapshot, error) {
 	chunks := int((size + chunkSize - 1) / chunkSize)
 	allocation := 2 * ((size+4095)/4096*4096 + int64(chunks)*8192 + 16384)
 	var u usage
-	if err = s.request("/prune", "POST", map[string]int64{"hourly": 48, "reserve": allocation}, nil); err != nil {
+	prune := map[string]int64{"hourly": 48, "reserve": allocation}
+	history := int64(46) // 30 daily, 12 monthly recovery points and four membership exports
+	if schedule.Mode != backupcadence.D1Daily {
+		history += 48
+	} else {
+		prune["hourly_max_age_hours"] = 48
+	}
+	if err = s.request("/prune", "POST", prune, nil); err != nil {
 		return snapshot{}, err
 	}
 	if err = s.request("/usage", "GET", nil, &u); err != nil {
 		return snapshot{}, err
 	}
-	if u.Bytes+allocation > 350000000 || allocation*82 > 450000000 {
+	if schedule.Mode != backupcadence.D1Daily && (u.Bytes+allocation > 350000000 || allocation*history > 450000000) {
 		notify("Backup storage pressure: falling back to 24 hourly snapshots")
-		if err = s.request("/prune", "POST", map[string]int64{"hourly": 24, "reserve": allocation}, &u); err != nil {
+		prune["hourly"] = 24
+		if err = s.request("/prune", "POST", prune, &u); err != nil {
 			return snapshot{}, err
 		}
 	}
@@ -297,21 +308,18 @@ func dbPath() string {
 	}
 	return "/data/dashboard.db"
 }
-func openDB(path string, readOnly bool) (*sql.DB, error) {
+func openDB(path, mode string) (*sql.DB, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
 	u := url.URL{Scheme: "file", Path: absolute}
-	q := url.Values{"_busy_timeout": {"5000"}}
-	if readOnly {
-		q.Set("mode", "ro")
-	}
+	q := url.Values{"_busy_timeout": {"5000"}, "mode": {mode}}
 	u.RawQuery = q.Encode()
 	return sql.Open("sqlite3", u.String())
 }
 func integrity(path string) error {
-	db, err := openDB(path, true)
+	db, err := openDB(path, "ro")
 	if err != nil {
 		return err
 	}
@@ -326,12 +334,12 @@ func integrity(path string) error {
 	return nil
 }
 func copyDatabase(source, target string) error {
-	src, err := openDB(source, true)
+	src, err := openDB(source, "ro")
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	dst, err := openDB(target, false)
+	dst, err := openDB(target, "rwc")
 	if err != nil {
 		return err
 	}
@@ -427,14 +435,11 @@ func encrypt(source, target string) error {
 	}
 	return out.Sync()
 }
-func backup() (snapshot, error) {
-	return backupWithPublish(nil)
-}
 
-// backupWithPublish takes this hour's encrypted snapshot and uploads it to the D1 sink.
+// backupWithPublish takes an encrypted snapshot and uploads it to the D1 sink.
 // publish, when set, also hands the same ciphertext to the dashboard's Drive uploader
 // through the outbox; its failure only alerts and never stops the D1 copy.
-func backupWithPublish(publish func(string) error) (snapshot, error) {
+func backupWithPublish(schedule backupcadence.D1, kind string, publish func(string) error) (snapshot, error) {
 	work, err := os.MkdirTemp(filepath.Dir(dbPath()), "backup-")
 	if err != nil {
 		return snapshot{}, err
@@ -459,7 +464,7 @@ func backupWithPublish(publish func(string) error) (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
-	return s.upload(encrypted, "hourly")
+	return s.upload(encrypted, kind, schedule)
 }
 
 // outboxManifest is the sidecar's description of one ciphertext waiting for the Drive
@@ -478,44 +483,41 @@ func driveOutboxDir() string {
 	return filepath.Join(filepath.Dir(dbPath()), "drive-outbox")
 }
 
-// driveOutboxMarker records the last UTC day published to the outbox, so the once-a-day
-// publish survives the uploader deleting the files it has uploaded.
-func driveOutboxMarker() string {
-	return filepath.Join(filepath.Dir(dbPath()), ".drive-outbox-day")
+// The marker survives the uploader deleting the files for a completed period.
+func driveOutboxMarker(schedule backupcadence.Drive) string {
+	period := "month"
+	if schedule == backupcadence.DriveWeekly {
+		period = "week"
+	}
+	return filepath.Join(filepath.Dir(dbPath()), ".drive-outbox-"+period)
 }
 
-func driveOutboxDay() string {
-	body, err := os.ReadFile(driveOutboxMarker())
+func driveOutboxPeriod(schedule backupcadence.Drive) string {
+	body, err := os.ReadFile(driveOutboxMarker(schedule))
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(body))
 }
 
-func markDriveOutboxDay(day string) error {
-	return publishBytes([]byte(day+"\n"), driveOutboxMarker(), 0600)
-}
-
-// driveOutboxPublisher returns the hook that publishes today's snapshot for the Drive
-// uploader, or nil when today was already published.
-func driveOutboxPublisher() func(string) error {
-	day := time.Now().UTC().Format("2006-01-02")
-	if driveOutboxDay() == day {
+func driveOutboxPublisher(schedule backupcadence.Drive, now time.Time) func(string) error {
+	period := schedule.Period(now)
+	if period == "" {
+		return nil
+	}
+	if driveOutboxPeriod(schedule) == period {
 		return nil
 	}
 	return func(encrypted string) error {
-		// The file name uses the same day as the marker, even when encryption crosses
-		// midnight UTC, so a renamed file is never published twice under different shas.
-		if err := publishDriveOutbox(encrypted, day, time.Now()); err != nil {
+		if err := publishDriveOutbox(encrypted, period, now, schedule); err != nil {
 			return err
 		}
-		return markDriveOutboxDay(day)
+		return publishBytes([]byte(period+"\n"), driveOutboxMarker(schedule), 0600)
 	}
 }
 
-// publishDriveOutbox hands this hour's ciphertext to the Drive uploader as
-// dashboard-<day>.db.gz.age plus its manifest, and keeps at most three days waiting.
-func publishDriveOutbox(encrypted, day string, now time.Time) error {
+// publishDriveOutbox hands a snapshot and its manifest to the Drive uploader.
+func publishDriveOutbox(encrypted, period string, now time.Time, schedule backupcadence.Drive) error {
 	dir := driveOutboxDir()
 	if err := os.MkdirAll(dir, 0750); err != nil {
 		return err
@@ -524,18 +526,24 @@ func publishDriveOutbox(encrypted, day string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	name := "dashboard-" + day + ".db.gz.age"
+	name := "dashboard-" + period + ".db.gz.age"
+	sidecar := filepath.Join(dir, "dashboard-"+period+".json")
+	if _, err := os.Stat(sidecar); err == nil {
+		return nil // A previous publish can succeed before writing the marker.
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if err = publishFile(encrypted, filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	manifest, err := json.Marshal(outboxManifest{SHA256: sha, Size: size, Created: now.UTC().Format(time.RFC3339), Kind: "daily"})
+	manifest, err := json.Marshal(outboxManifest{SHA256: sha, Size: size, Created: now.UTC().Format(time.RFC3339), Kind: string(schedule)})
 	if err != nil {
 		return err
 	}
-	if err = publishBytes(manifest, filepath.Join(dir, "dashboard-"+day+".json"), 0640); err != nil {
+	if err = publishBytes(manifest, sidecar, 0640); err != nil {
 		return err
 	}
-	return capDriveOutbox(dir, 3)
+	return capDriveOutbox(dir, len(period), 3)
 }
 
 // publishFile places source at target atomically (same-directory temp, then rename) with
@@ -608,8 +616,8 @@ func publishBytes(data []byte, target string, mode os.FileMode) error {
 // capDriveOutbox keeps at most keep ciphertext files, deleting the oldest (their names
 // sort chronologically) together with their manifests. A file evicted while it still
 // waits for the Drive upload is called out: Drive backups are silently falling behind.
-func capDriveOutbox(dir string, keep int) error {
-	matches, err := filepath.Glob(filepath.Join(dir, "dashboard-*.db.gz.age"))
+func capDriveOutbox(dir string, periodLength, keep int) error {
+	matches, err := filepath.Glob(filepath.Join(dir, "dashboard-"+strings.Repeat("?", periodLength)+".db.gz.age"))
 	if err != nil {
 		return err
 	}
@@ -624,11 +632,51 @@ func capDriveOutbox(dir string, keep int) error {
 		if err := os.Remove(manifest); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		notify("Drive outbox dropped un-uploaded snapshot " + filepath.Base(victim) + ": the dashboard has not uploaded Drive backups for days")
+		notify("Drive outbox dropped un-uploaded snapshot " + filepath.Base(victim) + ": the dashboard has not uploaded queued Drive backups")
 	}
 	return nil
 }
-func membership() error {
+
+// Called under the backup lock so no other sidecar can publish while obsolete
+// pairs are being removed. Clearing an evicted period's marker allows a later
+// switch back to publish again within that period.
+func evictInactiveDriveOutbox(active backupcadence.Drive) error {
+	dir := driveOutboxDir()
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, schedule := range []backupcadence.Drive{backupcadence.DriveWeekly, backupcadence.DriveMonthly} {
+		if schedule == active {
+			continue
+		}
+		marker := driveOutboxPeriod(schedule)
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasSuffix(name, ".json") {
+				name = strings.TrimSuffix(name, ".json") + ".db.gz.age"
+			}
+			if !entry.Type().IsRegular() || !drivebackup.IsQueuedSnapshot(name, schedule) {
+				continue
+			}
+			base := strings.TrimSuffix(name, ".db.gz.age")
+			if base == "dashboard-"+marker {
+				if err := os.Remove(driveOutboxMarker(schedule)); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func membership(schedule backupcadence.D1) error {
 	account, database := setting("BACKUP_MEMBERSHIP_ACCOUNT_ID"), setting("BACKUP_MEMBERSHIP_DATABASE_ID")
 	endpoint := "https://api.cloudflare.com/client/v4/accounts/" + url.PathEscape(account) + "/d1/database/" + url.PathEscape(database) + "/export"
 	client := &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -713,7 +761,7 @@ func membership() error {
 			if err != nil {
 				return err
 			}
-			_, err = s.upload(encrypted, "d1-weekly")
+			_, err = s.upload(encrypted, "d1-weekly", schedule)
 			return err
 		}
 		bookmark = r.Result.Bookmark
@@ -723,7 +771,7 @@ func membership() error {
 	}
 	return diagnostic("membership export timed out")
 }
-func scheduled() error {
+func scheduled(schedule backupcadence.D1, drive backupcadence.Drive, now time.Time) error {
 	if _, err := os.Stat(dbPath()); os.IsNotExist(err) {
 		output := dbPath() + ".recovery.age"
 		s, err := newSink()
@@ -755,12 +803,20 @@ func scheduled() error {
 	if s, err := newSink(); err == nil {
 		checkSinkRevision(s) // alerts only; never stops the backup
 	}
-	m, err := backupWithPublish(driveOutboxPublisher())
+	kind := "daily"
+	if schedule.Mode != backupcadence.D1Daily {
+		kind = "hourly"
+	}
+	m, err := backupWithPublish(schedule, kind, driveOutboxPublisher(drive, now))
 	// The note the setup page reads (internal/backupstatus): advisory, so a failure to
 	// write it never fails the backup.
-	_ = backupstatus.Record(filepath.Dir(dbPath()), time.Now(), err == nil, recipientSet())
+	_ = backupstatus.Record(filepath.Dir(dbPath()), now, err == nil, recipientSet())
 	if err != nil {
 		return err
+	}
+	membershipConfigured := setting("BACKUP_MEMBERSHIP_API_TOKEN") != ""
+	if schedule.Mode == backupcadence.D1Daily && !membershipConfigured {
+		return nil
 	}
 	s, err := newSink()
 	if err != nil {
@@ -770,7 +826,7 @@ func scheduled() error {
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	now = now.UTC()
 	day := now.Format("2006-01-02")
 	weekday := (int(now.Weekday()) + 6) % 7
 	week := now.AddDate(0, 0, -weekday).Format("2006-01-02")
@@ -783,16 +839,142 @@ func scheduled() error {
 			weekly = true
 		}
 	}
-	if !daily {
+	if schedule.Mode != backupcadence.D1Daily && !daily {
 		if err = s.request("/snapshots/"+m.ID+"/promote", "POST", nil, nil); err != nil {
 			return err
 		}
 	}
-	if !weekly && setting("BACKUP_MEMBERSHIP_API_TOKEN") != "" {
-		return membership()
+	if !weekly && membershipConfigured {
+		return membership(schedule)
 	}
 	return nil
 }
+func currentBackupSettings(initialize bool) (backupcadence.Settings, bool, error) {
+	path := dbPath()
+	_, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		s, err := initialBackupSettings()
+		return s, false, err
+	}
+	if err != nil {
+		return backupcadence.Settings{}, true, err
+	}
+	db, err := openDB(path, "ro")
+	if err != nil {
+		return backupcadence.Settings{}, true, err
+	}
+	s, installed, initialized, err := store.ReadBackupSettings(operationContext, db)
+	db.Close()
+	if err != nil || initialized {
+		return s, true, err
+	}
+	s, err = initialBackupSettings()
+	if err != nil || !installed || !initialize {
+		return s, true, err
+	}
+	db, err = openDB(path, "rw")
+	if err != nil {
+		return s, true, err
+	}
+	defer db.Close()
+	s, err = store.InitializeBackupSettings(operationContext, db, s)
+	return s, true, err
+}
+
+func initialBackupSettings() (backupcadence.Settings, error) {
+	s, err := backupcadence.FromEnv(setting)
+	if err != nil {
+		return s, diagnostic(err.Error())
+	}
+	return s, nil
+}
+
+func loop() error {
+	return runBackupLoop(func() (backupcadence.Settings, bool, error) {
+		return currentBackupSettings(true)
+	}, time.Now, pause, notify)
+}
+
+func runBackupLoop(readSettings func() (backupcadence.Settings, bool, error), clock func() time.Time, wait func(time.Duration) error, alert func(string)) error {
+	var lastAlert, retryAt, lastSnapshot, lastRecovery time.Time
+	var lastSettingsAlert, lastOutboxAlert time.Time
+	var prunedFor backupcadence.Drive
+	current := backupcadence.DefaultSettings()
+	loaded := false
+	for {
+		settings, hasDB, err := readSettings()
+		now := clock()
+		if err != nil {
+			var invalidDefault diagnostic
+			if errors.Is(err, context.Canceled) || (!loaded && errors.As(err, &invalidDefault)) {
+				return err
+			}
+			slot := current.D1().Slot(now)
+			if !lastSettingsAlert.Equal(slot) {
+				alert("Cannot read backup settings (" + sanitize(err, os.Stderr) + "). Continuing with the last known or default schedule.")
+				lastSettingsAlert = slot
+			}
+		} else {
+			if settings.D1() != current.D1() {
+				retryAt, lastAlert = time.Time{}, time.Time{}
+			}
+			current, loaded = settings, true
+			if prunedFor != current.DriveSchedule {
+				prunedFor = ""
+				err := locked(func() error { return evictInactiveDriveOutbox(current.DriveSchedule) })
+				if err == nil {
+					prunedFor = current.DriveSchedule
+				} else if errors.Is(err, context.Canceled) {
+					return err
+				} else if slot := current.D1().Slot(now); !lastOutboxAlert.Equal(slot) {
+					alert("Cannot evict Drive backups from a previous schedule: " + sanitize(err, os.Stderr))
+					lastOutboxAlert = slot
+				}
+			}
+		}
+		schedule := current.D1()
+		lastSuccess := lastRecovery
+		if hasDB {
+			lastSuccess = lastSnapshot
+			if note, err := backupstatus.Read(filepath.Dir(dbPath())); err == nil && note != nil &&
+				note.RecipientSet == recipientSet() && note.LastSuccess.After(lastSuccess) {
+				lastSuccess = note.LastSuccess
+			}
+		}
+		next := schedule.Next(now, lastSuccess)
+		if retryAt.After(next) {
+			next = retryAt
+		}
+		if !next.After(now) {
+			err := locked(func() error { return scheduled(schedule, current.DriveSchedule, now) })
+			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return err
+				}
+				slot := schedule.Slot(now)
+				if !lastAlert.Equal(slot) {
+					alert(failureMessage("loop", err))
+					lastAlert = slot
+				}
+				retryAt = clock().Truncate(time.Hour).Add(time.Hour)
+				next = retryAt
+			} else {
+				if hasDB {
+					lastSnapshot = now
+				} else {
+					lastRecovery = now
+				}
+				retryAt = time.Time{}
+				next = schedule.Slot(now).Add(schedule.Interval())
+			}
+		}
+		// Poll the saved setting even when the next backup is hours away.
+		if err := wait(min(time.Minute, next.Sub(clock()))); err != nil {
+			return err
+		}
+	}
+}
+
 func locked(fn func() error) error {
 	f, err := os.OpenFile(filepath.Join(filepath.Dir(dbPath()), ".backup.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -818,11 +1000,18 @@ func locked(fn func() error) error {
 	return fn()
 }
 func run(args []string) error {
+	if len(args) == 0 {
+		return diagnostic("usage: dashboard-backup backup|loop|download|checkpoint|rollback|cleanup|membership|schedule")
+	}
+	if args[0] == "schedule" {
+		s, _, err := currentBackupSettings(false)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(s)
+	}
 	if err := loadSecretFiles(); err != nil {
 		return err
-	}
-	if len(args) == 0 {
-		return diagnostic("usage: dashboard-backup backup|loop|download|checkpoint|rollback|cleanup|membership")
 	}
 	switch args[0] {
 	case "verify-discord":
@@ -846,27 +1035,28 @@ func run(args []string) error {
 		}
 		return nil
 	case "loop":
-		for {
-			if err := locked(scheduled); err != nil {
-				if errors.Is(err, context.Canceled) {
-					return err
-				}
-				notify(failureMessage("loop", err))
-			}
-			if err := pause(time.Until(time.Now().Truncate(time.Hour).Add(time.Hour))); err != nil {
-				return err
-			}
-		}
+		return loop()
 	case "backup":
 		return locked(func() error {
-			m, err := backup()
+			s, _, err := currentBackupSettings(false)
+			if err != nil {
+				return err
+			}
+			// The updater always takes a fresh snapshot outside the scheduled cadence.
+			m, err := backupWithPublish(s.D1(), "hourly", nil)
 			if err == nil {
 				fmt.Println(m.ID)
 			}
 			return err
 		})
 	case "membership":
-		return locked(membership)
+		return locked(func() error {
+			s, _, err := currentBackupSettings(false)
+			if err != nil {
+				return err
+			}
+			return membership(s.D1())
+		})
 	case "download":
 		flags := flag.NewFlagSet("download", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)

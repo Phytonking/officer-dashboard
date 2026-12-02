@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"officerdashboard/internal/backupcadence"
 	"officerdashboard/internal/cloudflare"
 	"officerdashboard/internal/managed"
 	"officerdashboard/internal/setup/discord"
@@ -45,9 +46,6 @@ Flags:
 // verifyExpiryWarning is how far ahead a service token's expiry is a problem (plan risk 16).
 const verifyExpiryWarning = 30 * 24 * time.Hour
 
-// verifyBackupMaxAge is the oldest the last backup may be: the service runs every hour.
-const verifyBackupMaxAge = 3 * time.Hour
-
 var pinnedImage = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 
 // composeService is the part of one `docker compose ps --format json` entry verify reads.
@@ -68,8 +66,10 @@ type servicesInput struct {
 	Error string `json:"error"`
 	// AccessSync is what `dashboard access-sync status` printed in the running dashboard
 	// container (one JSON line, no secret), or AccessSyncError why it could not run.
-	AccessSync      string `json:"access_sync"`
-	AccessSyncError string `json:"access_sync_error"`
+	AccessSync          string `json:"access_sync"`
+	AccessSyncError     string `json:"access_sync_error"`
+	BackupSchedule      string `json:"backup_schedule"`
+	BackupScheduleError string `json:"backup_schedule_error"`
 }
 
 func runVerify(ctx context.Context, args []string, deps Deps) int {
@@ -125,7 +125,7 @@ type verifyRun struct {
 	dir    string
 	now    time.Time
 	report verify.Report
-	sync   *servicesInput // what scripts/setup passed for the access sync, when it did
+	stack  *servicesInput // what scripts/setup read from the running stack
 	hide   []string       // every secret read, kept out of the output
 }
 
@@ -333,7 +333,7 @@ func (v *verifyRun) services(fromStdin bool) {
 		unchecked("scripts/setup did not pass the stack's state")
 		return
 	}
-	v.sync = &in
+	v.stack = &in
 	if in.Error != "" {
 		unchecked("docker compose ps failed: " + in.Error)
 		return
@@ -432,13 +432,31 @@ func (v *verifyRun) dashboard(ctx context.Context, app string) {
 
 func (v *verifyRun) backups(ctx context.Context) {
 	sec := verify.SectionBackups
+	var maxAge time.Duration
+	switch {
+	case v.stack != nil && (v.stack.BackupScheduleError != "" || v.stack.Error != ""):
+		// With a saved policy, backup.env can describe a different cadence.
+	case v.stack != nil && v.stack.BackupSchedule != "":
+		var saved backupcadence.Settings
+		if err := json.Unmarshal([]byte(v.stack.BackupSchedule), &saved); err == nil && saved.Valid() {
+			maxAge = saved.D1().MaxAge()
+		}
+	default:
+		initial, err := backupcadence.FromEnv(func(key string) string { return realValue(v.dir, "backup.env", key) })
+		if err != nil {
+			v.add(verify.Check{Section: sec, Name: "backup schedule", Status: verify.Problem, Found: err.Error(),
+				Do: []string{"correct the initial setting in backup.env and recreate the backup service"}})
+		} else {
+			maxAge = initial.D1().MaxAge()
+		}
+	}
 	rc := verify.Check{Section: sec, Name: kit.RecipientKey, Expected: "set to the club's age recipient, so the backup service can encrypt"}
 	switch r, err := kit.ReadRecipient(v.dir); {
 	case err != nil:
 		rc.Status, rc.Found = verify.Problem, err.Error()
 		rc.Do = []string{"fix backup.env by hand as the message says; then run `scripts/setup verify` again"}
 	case r == "":
-		rc.Status, rc.Found = verify.Problem, "not set: the backup service fails and alerts every hour"
+		rc.Status, rc.Found = verify.Problem, "not set: scheduled backups cannot encrypt"
 		rc.Do = []string{"run `scripts/setup kit --age-recipient age1…` with a key made on the recovery workstation (recommended)",
 			"or `scripts/setup kit`, which makes the key on this host and shows it once"}
 	default:
@@ -471,7 +489,7 @@ func (v *verifyRun) backups(ctx context.Context) {
 		*s.to = val
 	}
 	b.MinRevision, b.ImageRevision = sinkbundle.MinRevision, sinkbundle.Revision
-	b.Now, b.MaxAge = v.now, verifyBackupMaxAge
+	b.Now, b.MaxAge = v.now, maxAge
 	v.add(verify.BackupStore(ctx, v.deps.HTTPClient, b)...)
 }
 
@@ -748,14 +766,14 @@ func (v *verifyRun) accessSync() {
 	where := "someone with Approve sign-in changes acts on it on the Officers page, Cloudflare access card"
 	var sum struct{ State, Detail string }
 	switch {
-	case v.sync != nil && v.sync.AccessSync != "" && json.Unmarshal([]byte(strings.TrimSpace(v.sync.AccessSync)), &sum) == nil && sum.State != "":
+	case v.stack != nil && v.stack.AccessSync != "" && json.Unmarshal([]byte(strings.TrimSpace(v.stack.AccessSync)), &sum) == nil && sum.State != "":
 	case !configured:
 		v.add(verify.Check{Section: sec, Name: "state", Status: verify.OK, Found: "off: not configured in dashboard.env (it is optional)"})
 		return
 	default:
 		why := "not passed (run `scripts/setup verify` on the host, with the stack running)"
-		if v.sync != nil && v.sync.AccessSyncError != "" {
-			why = v.sync.AccessSyncError
+		if v.stack != nil && v.stack.AccessSyncError != "" {
+			why = v.stack.AccessSyncError
 		}
 		v.add(verify.Check{Section: sec, Name: "state", Status: verify.Unchecked, Found: "configured in dashboard.env, but its state could not be read: " + why,
 			Expected: "the dashboard's own status of the sync", Do: []string{"start the stack, then run `scripts/setup verify` again", "or look at " + strings.TrimPrefix(where, "someone with Approve sign-in changes acts on it on ")}})

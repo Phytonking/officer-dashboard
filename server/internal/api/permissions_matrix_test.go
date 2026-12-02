@@ -90,6 +90,8 @@ GET /api/settings/org-google/connect
 GET /auth/org-google/callback
 DELETE /api/settings/org-google
 GET /api/setup/status
+GET /api/settings/backups
+PUT /api/settings/backups
 GET /api/settings/drive/status
 GET /api/settings/drive/connect
 GET /auth/drive-google/callback

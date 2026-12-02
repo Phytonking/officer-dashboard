@@ -20,7 +20,9 @@ import (
 
 	"filippo.io/age"
 
+	"officerdashboard/internal/backupcadence"
 	"officerdashboard/internal/backupstatus"
+	"officerdashboard/internal/setup/sinkbundle"
 )
 
 func TestDriveOutboxPublishManifestAndCap(t *testing.T) {
@@ -30,13 +32,10 @@ func TestDriveOutboxPublishManifestAndCap(t *testing.T) {
 	if err := os.WriteFile(source, []byte("ciphertext-bytes"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	days := []string{"2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23"}
+	days := []string{"2026-W47", "2026-W48", "2026-W49", "2026-W50"}
 	for _, day := range days {
-		now, err := time.Parse("2006-01-02", day)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := publishDriveOutbox(source, day, now); err != nil {
+		now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+		if err := publishDriveOutbox(source, day, now, backupcadence.DriveWeekly); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -48,13 +47,13 @@ func TestDriveOutboxPublishManifestAndCap(t *testing.T) {
 	if len(matches) != 3 {
 		t.Fatalf("outbox cap kept %d files, want 3", len(matches))
 	}
-	if filepath.Base(matches[0]) != "dashboard-2026-11-21.db.gz.age" {
+	if filepath.Base(matches[0]) != "dashboard-2026-W48.db.gz.age" {
 		t.Fatalf("oldest file not evicted first: %s", filepath.Base(matches[0]))
 	}
-	if _, err := os.Stat(filepath.Join(outbox, "dashboard-2026-11-20.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(outbox, "dashboard-2026-W47.json")); !os.IsNotExist(err) {
 		t.Fatal("evicted file's manifest was kept")
 	}
-	raw, err := os.ReadFile(filepath.Join(outbox, "dashboard-2026-11-23.json"))
+	raw, err := os.ReadFile(filepath.Join(outbox, "dashboard-2026-W50.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,17 +65,17 @@ func TestDriveOutboxPublishManifestAndCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.SHA256 != sha || m.Size != size || m.Kind != "daily" || m.Created == "" {
+	if m.SHA256 != sha || m.Size != size || m.Kind != "weekly" || m.Created == "" {
 		t.Fatalf("manifest mismatch: %+v (want sha %s size %d)", m, sha, size)
 	}
-	info, err := os.Stat(filepath.Join(outbox, "dashboard-2026-11-23.db.gz.age"))
+	info, err := os.Stat(filepath.Join(outbox, "dashboard-2026-W50.db.gz.age"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0640 {
 		t.Fatalf("published mode %v, want 0640", info.Mode().Perm())
 	}
-	body, err := os.ReadFile(filepath.Join(outbox, "dashboard-2026-11-23.db.gz.age"))
+	body, err := os.ReadFile(filepath.Join(outbox, "dashboard-2026-W50.db.gz.age"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,23 +88,79 @@ func TestDriveOutboxPublishManifestAndCap(t *testing.T) {
 	}
 }
 
-func TestDriveOutboxPublishesOncePerUTCDay(t *testing.T) {
-	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "dashboard.db"))
-	if driveOutboxPublisher() == nil {
-		t.Fatal("first run of the day should publish")
+func TestDriveOutboxPublishesOnlyWhenDue(t *testing.T) {
+	for _, schedule := range []backupcadence.Drive{backupcadence.DriveWeekly, backupcadence.DriveMonthly, backupcadence.DriveOff} {
+		t.Run(string(schedule), func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("DB_PATH", filepath.Join(dir, "dashboard.db"))
+			source := filepath.Join(dir, "snapshot.age")
+			if err := os.WriteFile(source, []byte("ciphertext"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+			publish := driveOutboxPublisher(schedule, now)
+			if schedule == backupcadence.DriveOff {
+				if publish != nil {
+					t.Fatal("off must not publish")
+				}
+				return
+			}
+			if publish == nil {
+				t.Fatal("first snapshot is due")
+			}
+			if err := publish(source); err != nil {
+				t.Fatal(err)
+			}
+			if driveOutboxPublisher(schedule, now.Add(time.Hour)) != nil {
+				t.Fatal("already published this period")
+			}
+			if driveOutboxPublisher(schedule, now.AddDate(0, 0, 1)) != nil {
+				t.Fatal("the next day is in the same week and month")
+			}
+			if got := driveOutboxPublisher(schedule, now.AddDate(0, 0, 7)); (got != nil) != (schedule == backupcadence.DriveWeekly) {
+				t.Fatal("unexpected publish decision for the next week")
+			}
+			if driveOutboxPublisher(schedule, now.AddDate(0, 1, 0)) == nil {
+				t.Fatal("first snapshot of the next month is due")
+			}
+		})
 	}
-	day := time.Now().UTC().Format("2006-01-02")
-	if err := markDriveOutboxDay(day); err != nil {
+}
+
+func TestEvictInactiveDriveOutboxAllowsPublishingAgain(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DB_PATH", filepath.Join(dir, "dashboard.db"))
+	source := filepath.Join(dir, "ciphertext.age")
+	if err := os.WriteFile(source, []byte("ciphertext"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if driveOutboxPublisher() != nil {
-		t.Fatal("already-published day should not publish again")
+	now := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
+	monthly, weekly := backupcadence.DriveMonthly, backupcadence.DriveWeekly
+	for _, schedule := range []backupcadence.Drive{monthly, weekly} {
+		if err := driveOutboxPublisher(schedule, now)(source); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := markDriveOutboxDay("2026-01-01"); err != nil {
+	legacy := filepath.Join(driveOutboxDir(), "dashboard-2026-12-01.db.gz.age")
+	if err := os.WriteFile(legacy, []byte("legacy"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if driveOutboxPublisher() == nil {
-		t.Fatal("a new UTC day should publish again")
+	if err := locked(func() error { return evictInactiveDriveOutbox(weekly) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{".db.gz.age", ".json"} {
+		for _, schedule := range []backupcadence.Drive{monthly, weekly} {
+			_, err := os.Stat(filepath.Join(driveOutboxDir(), "dashboard-"+schedule.Period(now)+suffix))
+			if (schedule == monthly && !os.IsNotExist(err)) || (schedule == weekly && err != nil) {
+				t.Fatalf("%s pair after changing to weekly: %v", schedule, err)
+			}
+		}
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if driveOutboxPublisher(monthly, now) == nil || driveOutboxPublisher(weekly, now) != nil {
+		t.Fatal("eviction must reset only the obsolete pair's period marker")
 	}
 }
 
@@ -130,6 +185,8 @@ func (f *fakeSink) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/version":
+			fmt.Fprintf(w, `{"revision":%d}`, sinkbundle.Revision)
 		case r.Method == http.MethodPost && r.URL.Path == "/prune":
 			fmt.Fprint(w, "{}")
 		case r.Method == http.MethodGet && r.URL.Path == "/usage":
@@ -188,8 +245,7 @@ func (f *fakeSink) ciphertext(t *testing.T, id string) []byte {
 	return all
 }
 
-// TestScheduledPublishesDriveOutbox exercises the whole hourly pass: the D1 upload is
-// unchanged, and that hour's ciphertext also lands in the outbox with a matching manifest.
+// The first daily ciphertext of a month also lands in the Drive outbox.
 func TestScheduledPublishesDriveOutbox(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DB_PATH", filepath.Join(dir, "dashboard.db"))
@@ -226,16 +282,18 @@ func TestScheduledPublishesDriveOutbox(t *testing.T) {
 	defer discord.Close()
 	t.Setenv("DISCORD_WEBHOOK_URL", discord.URL)
 
-	if err := scheduled(); err != nil {
+	now := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	schedule := backupcadence.DefaultSettings().D1()
+	if err := scheduled(schedule, backupcadence.DriveMonthly, now); err != nil {
 		t.Fatal(err)
 	}
-	day := time.Now().UTC().Format("2006-01-02")
+	month := now.Format("2006-01")
 	ciphertext := sink.ciphertext(t, sink.snapshots[0].ID)
-	sha, size, err := digest(filepath.Join(driveOutboxDir(), "dashboard-"+day+".db.gz.age"))
+	sha, size, err := digest(filepath.Join(driveOutboxDir(), "dashboard-"+month+".db.gz.age"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(driveOutboxDir(), "dashboard-"+day+".json"))
+	raw, err := os.ReadFile(filepath.Join(driveOutboxDir(), "dashboard-"+month+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,23 +308,28 @@ func TestScheduledPublishesDriveOutbox(t *testing.T) {
 	if m.SHA256 != sha || m.SHA256 != remoteSHA || m.Size != size || size != remoteSize {
 		t.Fatalf("outbox and D1 ciphertext differ: manifest %+v, D1 sha %s", m, remoteSHA)
 	}
-	if got := driveOutboxDay(); got != day {
-		t.Fatalf("marker = %q, want %q", got, day)
+	if got := driveOutboxPeriod(backupcadence.DriveMonthly); got != month {
+		t.Fatalf("marker = %q, want %q", got, month)
 	}
-	if len(sink.promoted) != 1 {
-		t.Fatalf("daily promotion calls: %v", sink.promoted)
+	if sink.snapshots[0].Kind != "daily" || len(sink.promoted) != 0 {
+		t.Fatal("the daily backup should upload directly as daily")
 	}
 
-	// The next hourly run uploads to D1 again but does not republish to the outbox.
-	if err := scheduled(); err != nil {
+	if err := scheduled(schedule, backupcadence.DriveMonthly, now.AddDate(0, 0, 1)); err != nil {
 		t.Fatal(err)
 	}
 	matches, err := filepath.Glob(filepath.Join(driveOutboxDir(), "dashboard-*.db.gz.age"))
 	if err != nil || len(matches) != 1 {
-		t.Fatalf("same-day run republished: %v", matches)
+		t.Fatalf("same-month run republished: %v", matches)
 	}
 	if len(sink.snapshots) != 2 {
-		t.Fatalf("hourly D1 snapshots: %d", len(sink.snapshots))
+		t.Fatalf("daily D1 snapshots: %d", len(sink.snapshots))
+	}
+	if err := run([]string{"backup"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.snapshots) != 3 || sink.snapshots[2].Kind != "hourly" {
+		t.Fatal("the pre-update command must take a separate snapshot")
 	}
 }
 
@@ -317,7 +380,7 @@ func TestDriveOutboxFailureKeepsD1(t *testing.T) {
 	if err := os.WriteFile(driveOutboxDir(), []byte("not a directory"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := scheduled(); err != nil {
+	if err := scheduled(backupcadence.DefaultSettings().D1(), backupcadence.DriveMonthly, time.Now()); err != nil {
 		t.Fatalf("outbox failure broke the D1 path: %v", err)
 	}
 	if len(sink.snapshots) != 1 {
@@ -337,7 +400,7 @@ func TestDriveOutboxFailureKeepsD1(t *testing.T) {
 }
 
 // TestCapDriveOutboxEvictsUnuploadedWithNotice runs the real cadence (one publish per UTC
-// day, cap 3) and proves the oldest, still-un-uploaded file is evicted with an alert, so
+// week, cap 3) and proves the oldest, still-un-uploaded file is evicted with an alert, so
 // silently-falling-behind Drive backups are never silent.
 func TestCapDriveOutboxEvictsUnuploadedWithNotice(t *testing.T) {
 	dir := t.TempDir()
@@ -360,12 +423,9 @@ func TestCapDriveOutboxEvictsUnuploadedWithNotice(t *testing.T) {
 	defer discord.Close()
 	t.Setenv("DISCORD_WEBHOOK_URL", discord.URL)
 
-	for _, day := range []string{"2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23"} {
-		now, err := time.Parse("2006-01-02", day)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := publishDriveOutbox(source, day, now); err != nil {
+	for _, day := range []string{"2026-W47", "2026-W48", "2026-W49", "2026-W50"} {
+		now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+		if err := publishDriveOutbox(source, day, now, backupcadence.DriveWeekly); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,7 +437,7 @@ func TestCapDriveOutboxEvictsUnuploadedWithNotice(t *testing.T) {
 	defer alertsMu.Unlock()
 	found := false
 	for _, a := range alerts {
-		if strings.Contains(a, "dropped un-uploaded snapshot dashboard-2026-11-20.db.gz.age") {
+		if strings.Contains(a, "dropped un-uploaded snapshot dashboard-2026-W47.db.gz.age") {
 			found = true
 		}
 	}
@@ -414,7 +474,7 @@ func TestScheduledLeavesABackupStatusNote(t *testing.T) {
 	t.Setenv("DISCORD_WEBHOOK_URL", discord.URL)
 
 	before := time.Now().Add(-time.Second)
-	if err := scheduled(); err != nil {
+	if err := scheduled(backupcadence.DefaultSettings().D1(), backupcadence.DriveMonthly, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	s, err := backupstatus.Read(dir)
@@ -425,7 +485,7 @@ func TestScheduledLeavesABackupStatusNote(t *testing.T) {
 
 	// backup.env.example holds the placeholder age1..., which is no recipient (review F-6 of #134).
 	t.Setenv("BACKUP_AGE_RECIPIENT", "age1...")
-	if err := scheduled(); err == nil {
+	if err := scheduled(backupcadence.DefaultSettings().D1(), backupcadence.DriveMonthly, time.Now()); err == nil {
 		t.Fatal("a backup without a recipient succeeded")
 	}
 	s, err = backupstatus.Read(dir)

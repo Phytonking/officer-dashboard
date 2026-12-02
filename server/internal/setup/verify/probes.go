@@ -199,7 +199,7 @@ type Backup struct {
 	SinkURL                    string
 	AccessID, AccessSecret     string
 	Bearer                     string
-	MinRevision, ImageRevision int       // the oldest Worker revision the service works with, and the one this image carries
+	MinRevision, ImageRevision int       // the oldest Worker with the current retention policy, and the one this image carries
 	Now                        time.Time // for the age of the last backup
 	MaxAge                     time.Duration
 }
@@ -288,7 +288,7 @@ func BackupStore(ctx context.Context, hc *http.Client, b Backup) []Check {
 	}
 	// 3. The Worker's revision.
 	rev := Check{Section: SectionBackups, Name: "backup Worker revision",
-		Expected: fmt.Sprintf("revision %d or later (what this backup service needs); this image carries revision %d", b.MinRevision, b.ImageRevision)}
+		Expected: fmt.Sprintf("revision %d or later for the current retention policy; this image carries revision %d", b.MinRevision, b.ImageRevision)}
 	a, err = get(ctx, hc, origin+"/version", both)
 	switch {
 	case err != nil:
@@ -317,7 +317,10 @@ func BackupStore(ctx context.Context, hc *http.Client, b Backup) []Check {
 	out = append(out, rev)
 
 	// 4. The last backup.
-	last := Check{Section: SectionBackups, Name: "last backup", Expected: fmt.Sprintf("a committed snapshot less than %s old (the backup service runs every hour)", b.MaxAge)}
+	last := Check{Section: SectionBackups, Name: "last backup", Expected: fmt.Sprintf("a committed dashboard snapshot no more than %s old", b.MaxAge)}
+	if b.MaxAge == 0 {
+		last.Expected = "a committed dashboard snapshot within the configured schedule"
+	}
 	var snaps []struct {
 		Kind      string `json:"kind"`
 		CreatedAt string `json:"created_at"`
@@ -338,7 +341,7 @@ func revision(c Check, n int, b Backup, found string) Check {
 	c.Found = found
 	if n < b.MinRevision {
 		c.Status = Problem
-		c.Do = []string{"redeploy the Worker from this image's server/deploy/backup-sink (docs/deploy/fresh-install.md step 4.6); the backup service alerts until then"}
+		c.Do = []string{fmt.Sprintf("redeploy the Worker from this image's server/deploy/backup-sink (docs/deploy/fresh-install.md step 4.6) to enable revision %d retention. Backup uploads can continue with the older Worker", b.MinRevision)}
 		return c
 	}
 	if n < b.ImageRevision {
@@ -363,8 +366,14 @@ func lastBackup(c Check, snaps []struct {
 			c.Status, c.Found, c.Do = Unchecked, "the newest snapshot's date cannot be read", []string{"list them by hand: GET /snapshots with the backup credentials"}
 			return c
 		}
-		age := b.Now.Sub(t).Round(time.Minute)
-		c.Found = fmt.Sprintf("%s (%s ago)", t.UTC().Format("2006-01-02 15:04 UTC"), age)
+		age := b.Now.Sub(t)
+		c.Found = fmt.Sprintf("%s (%s ago)", t.UTC().Format("2006-01-02 15:04 UTC"), age.Round(time.Minute))
+		if b.MaxAge == 0 {
+			c.Status = Unchecked
+			c.Found += "; the running backup service did not report its schedule"
+			c.Do = []string{"check that the backup service is running this release, then run `scripts/setup verify` again"}
+			return c
+		}
 		if age > b.MaxAge {
 			c.Status = Problem
 			c.Do = []string{"read the backup service's log: `docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml logs --tail 50 backup` " +

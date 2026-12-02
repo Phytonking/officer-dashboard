@@ -45,6 +45,7 @@ import (
 	"officerdashboard/internal/accesssync"
 	"officerdashboard/internal/api"
 	"officerdashboard/internal/auth"
+	"officerdashboard/internal/backupcadence"
 	"officerdashboard/internal/calendar"
 	"officerdashboard/internal/cfsync"
 	"officerdashboard/internal/cloudflare"
@@ -458,8 +459,8 @@ func serve(args []string, getenv func(string) string, log *slog.Logger) error {
 	go calendarRetry(ctx, srv)
 	go srv.CloudflareDaily(ctx)
 	srv.StartAccessSync(ctx)
-	// Upload the sidecar's encrypted daily snapshots to Drive (Backups/daily plus a monthly
-	// copy). The service resolves the current Drive each pass and idles while the outbox is
+	// Upload the sidecar's encrypted snapshots to Drive according to its outbox schedule.
+	// The service resolves the current Drive each pass and idles while the outbox is
 	// empty or Drive is not connected. Like the exporter, it stops within ShutdownBudget.
 	backupDone := make(chan struct{})
 	go func() {
@@ -467,8 +468,12 @@ func serve(args []string, getenv func(string) string, log *slog.Logger) error {
 		(&drivebackup.Service{
 			Drive:  func(ctx context.Context) (drivebackup.Store, error) { return srv.Drive(ctx) },
 			Outbox: drivebackup.OutboxDir(s.DBPath),
-			Alert:  func(ctx context.Context, key, msg string) { srv.Alerts().Alert(ctx, key, msg) },
-			Log:    log,
+			Schedule: func(ctx context.Context) (backupcadence.Drive, error) {
+				s, err := db.Read().BackupSettings(ctx)
+				return s.DriveSchedule, err
+			},
+			Alert: func(ctx context.Context, key, msg string) { srv.Alerts().Alert(ctx, key, msg) },
+			Log:   log,
 		}).Hourly(ctx)
 	}()
 	defer func() {

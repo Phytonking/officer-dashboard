@@ -122,13 +122,13 @@ func TestSetupStatusBackupOutbox(t *testing.T) {
 				}
 				want = "Outbox exists: true ; Pending files: false"
 				// Temporary, rejected and unrelated files must not count as pending.
-				for _, name := range []string{"dashboard-2026-11-22.db.gz.age.tmp", "dashboard-2026-11-22.db.gz.age.rejected", "synthetic-private-file"} {
+				for _, name := range []string{"dashboard-2026-11-22.db.gz.age.tmp", "dashboard-2026-11-22.db.gz.age.rejected", "dashboard-2026-11-22.db.gz.age", "synthetic-private-file"} {
 					if err := os.WriteFile(filepath.Join(outbox, name), nil, 0600); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if state == "pending" {
-					for i, name := range []string{"dashboard-2026-11-24.db.gz.age", "dashboard-2026-11-23.db.gz.age"} {
+					for i, name := range []string{"dashboard-2026-11.db.gz.age", "dashboard-2026-10.db.gz.age"} {
 						path := filepath.Join(outbox, name)
 						if err := os.WriteFile(path, []byte("synthetic ciphertext"), 0600); err != nil {
 							t.Fatal(err)
@@ -280,6 +280,7 @@ func TestSetupDocsURLCanBeConfigured(t *testing.T) {
 func TestSetupStatusStepsFromWhatTheServerKnows(t *testing.T) {
 	e := newEnv(t)
 	dir := filepath.Dir(e.db.Path)
+	e.exec(`INSERT INTO backup_settings VALUES (1, 'hourly', 3, 'monthly')`)
 	steps := func() map[string]map[string]any {
 		t.Helper()
 		r := e.mustOK(e.get("/api/setup/status", e.as("user-leadership")))
