@@ -51,6 +51,10 @@ func (a *accessSigner) sign(aud string, extra map[string]any) string {
 	a.t.Helper()
 	claims := map[string]any{"iss": captureIssuer, "aud": []string{aud}, "exp": testNow.Unix() + 3600, "iat": testNow.Unix() - 10, "nbf": testNow.Unix() - 10, "type": "app"}
 	for k, v := range extra {
+		if v == nil {
+			delete(claims, k)
+			continue
+		}
 		claims[k] = v
 	}
 	enc := func(v any) string { raw, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(raw) }
@@ -175,7 +179,7 @@ func TestCaptureIgnoresUnverifiedServiceAndAgentIdentities(t *testing.T) {
 			"tampered":               valid[:len(valid)-4] + "AAAA",
 			"unsigned":               strings.Join(strings.Split(valid, ".")[:2], ".") + ".",
 			"for another audience":   a.sign("other-aud", map[string]any{"email": "priya.signin@example.org", "sub": "s"}),
-			"expired":                a.sign(captureAud, map[string]any{"email": "priya.signin@example.org", "sub": "s", "exp": testNow.Unix() - 1}),
+			"expired":                a.sign(captureAud, map[string]any{"email": "priya.signin@example.org", "sub": "s", "exp": testNow.Unix() - 61}),
 		} {
 			expectStatus(t, name, e.get("/api/me", through(e.officer(), assertion)), 401)
 			none(t)

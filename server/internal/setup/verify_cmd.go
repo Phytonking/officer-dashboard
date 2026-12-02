@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"officerdashboard/internal/cloudflare"
 	"officerdashboard/internal/managed"
 	"officerdashboard/internal/setup/discord"
 	"officerdashboard/internal/setup/hostfiles"
@@ -110,7 +111,7 @@ func runVerify(ctx context.Context, args []string, deps Deps) int {
 	v.backups(ctx)
 	v.tokens()
 	v.discord(ctx)
-	v.accessSettings()
+	v.accessSettings(ctx)
 	v.accessSync()
 	if err := v.report.Write(deps.Stdout, v.hide...); err != nil {
 		fmt.Fprintln(deps.Stderr, "setup verify:", err)
@@ -599,13 +600,47 @@ func (v *verifyRun) inviteDMs(ctx context.Context) {
 	v.add(c)
 }
 
+// siteAudience compares the configured team and site audience with the application
+// Cloudflare actually sends a signed-out visitor of APP_URL to sign in to. A mismatch
+// means the dashboard would refuse every browser request once restarted with these
+// settings; it is reported before the restart, not found after it.
+func (v *verifyRun) siteAudience(ctx context.Context, c *verify.Check, team, aud, svc string) {
+	app := realValue(v.dir, ".env", "APP_URL")
+	if app == "" {
+		return
+	}
+	gotTeam, gotAUD, ok, err := verify.AccessSignIn(ctx, v.deps.HTTPClient, app)
+	if err != nil || !ok {
+		c.Found += "; the site application's audience was not compared (Cloudflare's sign-in redirect for " + app + "/ could not be read)"
+		return
+	}
+	aud, svc = strings.ToLower(strings.TrimSpace(aud)), strings.ToLower(strings.TrimSpace(svc))
+	switch {
+	case gotTeam != team:
+		c.Status, c.Found = verify.Problem, "Cloudflare sends sign-ins for "+app+" to the team "+gotTeam+", but "+envAccessTeam+" is "+team+
+			": with these settings the dashboard refuses every request"
+		c.Do = []string{"set " + envAccessTeam + "=" + gotTeam + " in dashboard.env, or remove all three Access verification settings, before restarting"}
+	case gotAUD == svc:
+		c.Status, c.Found = verify.Problem, "the site is gated by the application whose audience is in "+envAccessSvcAUD+" ("+gotAUD+"): "+
+			envAccessAUD+" and "+envAccessSvcAUD+" are swapped, so the dashboard refuses every browser request"
+		c.Do = []string{"swap the two values in dashboard.env, or remove all three Access verification settings, before restarting"}
+	case gotAUD != aud:
+		c.Status, c.Found = verify.Problem, "Cloudflare sends sign-ins for "+app+" to the application with audience "+gotAUD+", but "+envAccessAUD+" is "+aud+
+			": with these settings the dashboard refuses every browser request (reason=wrong_audience in its log)"
+		c.Do = []string{"`scripts/setup preview` names the application that gates the site; set " + envAccessAUD + "=" + gotAUD +
+			" if that is the Officer Dashboard application, or remove all three Access verification settings, before restarting"}
+	default:
+		c.Found += "; Cloudflare's sign-in for " + app + " names the same application (" + gotAUD + ")"
+	}
+}
+
 // accessSettings checks the two sets of Access settings an apply writes into dashboard.env
-// (access_host.go), from the host files alone: each set is whole or absent, the sync's
+// (access_host.go). Each set is whole or absent, configured signing keys load, and the sync's
 // token file is the app user's, mode 0400, and is neither the analytics token nor missing
 // while the settings name it, and the group is the one setup recorded. Whether the group
 // and its place in the policy still exist in Cloudflare is the preview's to say: verify
 // carries no Cloudflare token.
-func (v *verifyRun) accessSettings() {
+func (v *verifyRun) accessSettings(ctx context.Context) {
 	sec := verify.SectionSync
 	get := func(key string) string { return realValue(v.dir, "dashboard.env", key) }
 	again := "run `scripts/setup apply`, which writes them together once Cloudflare reads back as planned"
@@ -618,11 +653,17 @@ func (v *verifyRun) accessSettings() {
 	case n < 3:
 		c.Status, c.Found = verify.Problem, fmt.Sprintf("only %d of the three are set: the dashboard does not start with a partial set", n)
 		c.Do = []string{again, "or remove the ones that are set, to leave verification off"}
-	case !accessDomainShape.MatchString(team) || aud == svc:
+	case !cloudflare.ValidAccessTeamDomain(team) || aud == svc:
 		c.Status, c.Found = verify.Problem, "the team domain is not a <team>.cloudflareaccess.com hostname, or both audiences are the same application's"
 		c.Do = []string{"`scripts/setup preview` and then `scripts/setup apply` show the values Cloudflare has; replace all three by hand (setup never replaces a value)"}
 	default:
-		c.Status, c.Found = verify.OK, "all three set for "+team
+		if _, err := cloudflare.FetchAccessSigningKeys(ctx, team, v.deps.HTTPClient); err != nil {
+			c.Status, c.Found = verify.Problem, err.Error()
+			c.Do = []string{"check that the setup container can reach the team's HTTPS signing key endpoint, then run setup verify again before restarting with verification enabled"}
+		} else {
+			c.Status, c.Found = verify.OK, "all three set for "+team+" and usable signing keys loaded"
+			v.siteAudience(ctx, &c, team, aud, svc)
+		}
 	}
 	v.add(c)
 
