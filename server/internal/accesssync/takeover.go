@@ -92,7 +92,7 @@ type TakenOver struct {
 	// Match: who holds the email now (active, invite, turned_off, nobody). Releasing an email
 	// someone holds (active or invite) reads the group first, so it waits while the sync is paused.
 	Match string
-	// Held: its removal is part of the plan waiting for an owner.
+	// Held: its removal is part of the plan waiting for approval.
 	Held bool
 	// AddedSince: the dashboard has since added this email itself (it removed it, then the
 	// person was turned back on): it is the dashboard's own now, and can't be released.
@@ -121,7 +121,7 @@ type TakeOverList struct {
 // TakeOverPreview spells out what taking over these emails will lead to.
 type TakeOverPreview struct {
 	Stays, Removed, Kept []TakeOverCandidate
-	// Held: the next pass will hold these removals for an owner (more than the sync removes on its
+	// Held: the next pass will hold these removals for someone with Approve sign-in changes (more than the sync removes on its
 	// own, or the group changed behind its back); Holds says which guards and why.
 	Held  bool
 	Holds []Hold
@@ -469,7 +469,7 @@ func (s *Service) TakeOver(ctx context.Context, req TakeOverRequest, authorize A
 	msg := "An owner took over " + strconv.Itoa(len(req.Emails)) + " email(s) in the dashboard's Cloudflare Access group that it had no record of: " +
 		strconv.Itoa(len(p.Stays)) + " stay, " + strconv.Itoa(len(p.Kept)) + " are owners' (never removed while they are owners), and " + strconv.Itoa(len(p.Removed)) + " will be removed at the sync's next pass"
 	if p.Held {
-		msg += ", held for now: until an owner approves, or until the reason for the hold no longer applies (a 24-hour hold lets them go on their own as soon as fewer removals fall within the last 24 hours, at the latest 24 hours after the most recent one, which can be within hours)"
+		msg += ", held for now: until someone with Approve sign-in changes approves, or until the reason for the hold no longer applies (a 24-hour hold lets them go on their own as soon as fewer removals fall within the last 24 hours, at the latest 24 hours after the most recent one, which can be within hours)"
 	}
 	s.alert(context.WithoutCancel(ctx), "access-sync-taken-over-"+auth.UUID(), msg+". See the audit log and Cloudflare access on the Officers page.")
 	if p.Held {

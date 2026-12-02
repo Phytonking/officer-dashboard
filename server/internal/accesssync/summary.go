@@ -9,9 +9,9 @@ import (
 // The sync's overall state in one word, for the setup page's step and `setup verify`.
 const (
 	SummaryOff        = "off"         // not configured on this server: Cloudflare is managed by hand
-	SummaryNotStarted = "not_started" // configured, waiting for an owner to start it
-	SummaryPaused     = "paused"      // an owner, or a surprise, paused it
-	SummaryHeld       = "held"        // a change waits for an owner to approve it
+	SummaryNotStarted = "not_started" // configured, waiting for someone with Approve sign-in changes to start it
+	SummaryPaused     = "paused"      // someone with Approve sign-in changes, or a surprise, paused it
+	SummaryHeld       = "held"        // a change waits for someone with Approve sign-in changes to approve it
 	SummaryFailing    = "failing"     // Cloudflare has refused or failed for 15 minutes or more
 	SummaryDrift      = "drift"       // the group was changed in Cloudflare by hand
 	SummaryToken      = "token"       // its token is refused, or expires within 30 days
@@ -19,13 +19,13 @@ const (
 )
 
 // Summary is the sync's state for people who are not on the Officers page. It holds no
-// email, token or path. Where says where an owner acts on it.
+// email, token or path. Where says where someone with Approve sign-in changes acts on it.
 type Summary struct {
 	State  string `json:"state"`
 	Detail string `json:"detail"`
 }
 
-// Where is where an owner sees and acts on the sync.
+// Where is where someone with Approve sign-in changes sees and acts on the sync.
 const Where = "the Officers page, Cloudflare access card"
 
 // failingAfter matches the Officers page: a failure counts once it has lasted this long.
@@ -46,11 +46,11 @@ func Summarize(configured bool, st store.AccessSyncState, groupID string, token 
 	}
 	switch {
 	case st.Paused:
-		return Summary{SummaryPaused, "Paused" + reason(st.PausedReason) + ". Changes to officers are saved and wait. An owner resumes it on " + Where + "."}
+		return Summary{SummaryPaused, "Paused" + reason(st.PausedReason) + ". Changes to officers are saved and wait. Someone with Approve sign-in changes resumes it on " + Where + "."}
 	case st.GroupID == nil || *st.GroupID != groupID:
-		return Summary{SummaryNotStarted, "Configured, waiting for an owner to start it on " + Where + "."}
+		return Summary{SummaryNotStarted, "Configured, waiting for someone with Approve sign-in changes to start it on " + Where + "."}
 	case st.HeldPlan != nil:
-		return Summary{SummaryHeld, "A change is held for an owner to approve" + reason(st.HeldReason) + " on " + Where + "."}
+		return Summary{SummaryHeld, "A change is held for someone with Approve sign-in changes to approve" + reason(st.HeldReason) + " on " + Where + "."}
 	case st.FailingSince != nil && now.Sub(time.UnixMilli(*st.FailingSince)) >= failingAfter:
 		return Summary{SummaryFailing, "Cloudflare has been failing since " + time.UnixMilli(*st.FailingSince).UTC().Format("2006-01-02 15:04 UTC") + reason(st.LastError) +
 			". Changes are saved and retried; " + Where + " shows what fails."}
