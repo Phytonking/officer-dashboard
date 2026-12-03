@@ -652,6 +652,37 @@ func (v *verifyRun) siteAudience(ctx context.Context, c *verify.Check, team, aud
 	}
 }
 
+// accessMode reports CLOUDFLARE_ACCESS_MODE: what the dashboard does with an assertion
+// that does not verify. Enforce (or unset) is ok. Report and off are deliberate, temporary
+// states, listed for information with the way back to enforce. A value the dashboard does
+// not accept is a problem, because it then does not start.
+func (v *verifyRun) accessMode(sec, raw string, mode cloudflare.AccessMode, err error, configured bool) {
+	env := cloudflare.AccessModeEnv
+	c := verify.Check{Section: sec, Name: "Access verification mode", Expected: env + "=enforce (or unset) once report mode has logged no refusals for a day of normal use"}
+	watch := "`docker compose logs dashboard | grep -i access`"
+	switch {
+	case err != nil:
+		c.Status, c.Found = verify.Problem, err.Error()+": the dashboard does not start"
+		c.Do = []string{"set " + env + "=report in dashboard.env (or enforce, or off), then recreate the dashboard"}
+	case mode == cloudflare.AccessOff:
+		c.Status, c.Found = verify.Info, "off: the dashboard checks no assertion and learns no sign-in email, whatever the three settings say. "+
+			"To turn verification on, set "+env+"=report first (docs/deploy/updating.md, \"Re-enable Access verification\")"
+	case !configured && raw == "":
+		return // Verification is off because the settings are absent; the line above says so.
+	case !configured:
+		c.Status, c.Found = verify.Info, env+"="+string(mode)+", but the three settings are not all set, so verification is off whatever the mode"
+	case mode == cloudflare.AccessReport:
+		c.Status, c.Found = verify.Info, "report: the dashboard checks every assertion and logs each refusal with mode=report, but refuses no request. "+
+			"Once "+watch+" has shown no refusals for a day of normal use, set "+env+"=enforce and recreate the dashboard"
+	default:
+		c.Status, c.Found = verify.OK, "enforce: a request without a valid assertion is refused (401), and each refusal is logged with mode=enforce"
+		if raw == "" {
+			c.Found += " (" + env + " is not set, which means enforce)"
+		}
+	}
+	v.add(c)
+}
+
 // accessSettings checks the two sets of Access settings an apply writes into dashboard.env
 // (access_host.go). Each set is whole or absent, configured signing keys load, and the sync's
 // token file is the app user's, mode 0400, and is neither the analytics token nor missing
@@ -665,7 +696,12 @@ func (v *verifyRun) accessSettings(ctx context.Context) {
 
 	c := verify.Check{Section: sec, Name: "Access verification settings", Expected: envAccessTeam + ", " + envAccessAUD + " and " + envAccessSvcAUD + " all set in dashboard.env"}
 	team, aud, svc := get(envAccessTeam), get(envAccessAUD), get(envAccessSvcAUD)
+	rawMode := get(cloudflare.AccessModeEnv)
+	mode, modeErr := cloudflare.ParseAccessMode(rawMode)
 	switch n := count(team, aud, svc); {
+	case modeErr == nil && mode == cloudflare.AccessOff:
+		// The dashboard reads none of the three while the mode is off (api.NewAccessVerifierMode).
+		c.Status, c.Found = verify.OK, fmt.Sprintf("not checked: %s=off, so the dashboard ignores them (%d of the three set)", cloudflare.AccessModeEnv, n)
 	case n == 0:
 		c.Status, c.Found = verify.OK, "off: none of the three is set, so the dashboard does not check Cloudflare's assertion and cannot learn the email a person signed in with; "+again
 	case n < 3:
@@ -684,6 +720,7 @@ func (v *verifyRun) accessSettings(ctx context.Context) {
 		}
 	}
 	v.add(c)
+	v.accessMode(sec, rawMode, mode, modeErr, count(team, aud, svc) == 3)
 
 	spec := hostfiles.AccessSyncToken
 	file, group, account := get(spec.EnvKey), get(envSyncGroup), get(envSyncAccount)

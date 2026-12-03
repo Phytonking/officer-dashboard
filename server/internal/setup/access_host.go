@@ -24,7 +24,8 @@ import (
 //   - Access verification (api.NewAccessVerifier): the team domain and the audience tags
 //     of the site and services applications. With them the dashboard verifies the signed
 //     assertion Cloudflare Access adds to each request, which is also how it learns the
-//     email a person signed in with.
+//     email a person signed in with. A run that turns verification on also writes
+//     CLOUDFLARE_ACCESS_MODE=report unless the mode is already set (accessVerificationKVs).
 //   - The sign-in sync (accesssync.ConfigFromEnv): the token file, the sign-in group's ID
 //     and the account ID.
 //
@@ -77,6 +78,24 @@ func sameAsAnalyticsToken(dir, tok string) bool {
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, rel))
 	return err == nil && strings.TrimSpace(string(raw)) == tok
+}
+
+// accessVerificationKVs is what an apply writes for Access verification: the three settings
+// and, when this run is the one turning verification on (any of the three is unset, so a
+// write here enables it) and CLOUDFLARE_ACCESS_MODE is not set, CLOUDFLARE_ACCESS_MODE=report.
+// So a first enablement, and the write-back of settings someone commented out, starts in
+// report mode and never refuses a request. A mode that is set (off, report or enforce, or
+// even a value the dashboard refuses) is never part of the write, so it is kept as it is
+// and cannot hold back the three settings. Settings that are all set already are an
+// install that may be enforcing; adding report there would quietly turn enforcement off.
+func accessVerificationKVs(dir string, ids cfprovision.AccessIDs) (kvs []hostfiles.KV, report bool) {
+	kvs = []hostfiles.KV{{Key: envAccessTeam, Value: ids.TeamDomain}, {Key: envAccessAUD, Value: ids.SiteAUD}, {Key: envAccessSvcAUD, Value: ids.ServicesAUD}}
+	get := func(key string) string { return realValue(dir, "dashboard.env", key) }
+	if get(cloudflare.AccessModeEnv) == "" && (get(envAccessTeam) == "" || get(envAccessAUD) == "" || get(envAccessSvcAUD) == "") {
+		kvs = append(kvs, hostfiles.KV{Key: cloudflare.AccessModeEnv, Value: string(cloudflare.AccessReport)})
+		report = true
+	}
+	return kvs, report
 }
 
 // usableApp reports whether a plan line shows an application that is there as the docs
@@ -142,12 +161,22 @@ func accessHostValues(ctx context.Context, deps Deps, dir string, owner hostfile
 			fmt.Fprintf(out, "  Access verification settings left untouched: %v. Restore signing key access and run setup again before restarting with verification enabled.\n", err)
 			break
 		}
-		done, wrote, err := writeTogether(out, dir, owner, []hostfiles.KV{{Key: envAccessTeam, Value: ids.TeamDomain}, {Key: envAccessAUD, Value: ids.SiteAUD}, {Key: envAccessSvcAUD, Value: ids.ServicesAUD}})
+		kvs, firstReport := accessVerificationKVs(dir, ids)
+		done, wrote, err := writeTogether(out, dir, owner, kvs)
 		if err != nil {
 			return failed("writing the Access verification settings to dashboard.env", err)
 		}
 		if wrote {
 			fmt.Fprintln(out, "  Access signing keys loaded and both audiences read back from Cloudflare. Run setup verify before restarting. After restarting, test a browser sign-in and a service call.")
+		}
+		switch mode := realValue(dir, "dashboard.env", cloudflare.AccessModeEnv); {
+		case wrote && firstReport:
+			fmt.Fprintln(out, "  "+cloudflare.AccessModeEnv+"=report: the dashboard checks every assertion and logs each refusal, but refuses nothing yet. "+
+				"Watch `docker compose logs dashboard | grep -i access` for a day of normal use; once it shows no refusals, set "+cloudflare.AccessModeEnv+"=enforce and recreate the dashboard (docs/deploy/updating.md).")
+		case mode != "":
+			fmt.Fprintf(out, "  %s=%s is kept as it is; setup never changes it.\n", cloudflare.AccessModeEnv, mode)
+		case done:
+			fmt.Fprintln(out, "  "+cloudflare.AccessModeEnv+" is not set, so the dashboard enforces: a request without a valid assertion is refused.")
 		}
 		if !done {
 			fmt.Fprintln(out, "  Nothing of it was written: a setting above already holds another value, and the three must agree. If the value there is stale (the application was made again), "+

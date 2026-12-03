@@ -1,6 +1,6 @@
 // Package verify is what `dashboard setup verify` checks and how it reports them: each
-// check is ok, a problem, or could not be checked, with what was found, what was
-// expected and what to do. The probes here only read: they send GET requests (and the
+// check is ok, a problem, could not be checked, or for information, with what was found,
+// what was expected and what to do. The probes here only read: they send GET requests (and the
 // OAuth checks of mcpcheck.Run, which change nothing) and never write to the host,
 // Cloudflare or Discord.
 package verify
@@ -20,6 +20,9 @@ const (
 	OK        Status = "ok"
 	Problem   Status = "problem"
 	Unchecked Status = "could not check"
+	// Info is a check that found nothing wrong but a state worth knowing, such as a
+	// setting deliberately left in a transitional mode. It never changes the exit code.
+	Info Status = "info"
 )
 
 // Check is one line of the report. Found and Expected are plain sentences; Do holds one
@@ -118,6 +121,11 @@ func (r *Report) Write(w io.Writer, hide ...string) error {
 			}
 			d = append(d, label+do)
 		}
+		if c.Status == Info {
+			// Listed under "For information": its first detail line is the finding.
+			items = append(items, plan.Attention{Kind: string(c.Status), Title: c.Section + ": " + c.Name, Detail: []string{c.Found}, Info: true})
+			continue
+		}
 		items = append(items, plan.Attention{Kind: string(c.Status), Title: c.Section + ": " + c.Name, Detail: d})
 	}
 	if len(items) > 0 {
@@ -126,7 +134,11 @@ func (r *Report) Write(w io.Writer, hide ...string) error {
 		plan.WriteAttention(&att, items)
 		b.WriteString(att.String())
 	}
-	fmt.Fprintf(&b, "\n%d ok, %d %s, %d could not be checked.\n", r.Count(OK), r.Count(Problem), plural(r.Count(Problem), "problem", "problems"), r.Count(Unchecked))
+	fmt.Fprintf(&b, "\n%d ok, %d %s, %d could not be checked", r.Count(OK), r.Count(Problem), plural(r.Count(Problem), "problem", "problems"), r.Count(Unchecked))
+	if n := r.Count(Info); n > 0 {
+		fmt.Fprintf(&b, ", %d for information", n)
+	}
+	b.WriteString(".\n")
 	switch r.Code() {
 	case 0:
 		b.WriteString("The install works as the documentation describes.\n")

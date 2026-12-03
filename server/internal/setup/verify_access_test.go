@@ -72,3 +72,64 @@ func TestVerifyComparesTheSiteAudienceWithCloudflaresSignIn(t *testing.T) {
 		})
 	}
 }
+
+// Verify states the Access mode: enforce (or unset) is ok, report and off are listed for
+// information and never change the exit code, and a value the dashboard refuses is a problem.
+func TestVerifyReportsTheAccessMode(t *testing.T) {
+	const set = envAccessTeam + "=club.cloudflareaccess.com\n" + envAccessAUD + "=aud-site\n" + envAccessSvcAUD + "=aud-services\n"
+	for name, tc := range map[string]struct {
+		config   string
+		settings verify.Status
+		mode     verify.Status // "" when verify says nothing of the mode
+		found    string
+		code     int
+	}{
+		"unset":                      {set, verify.OK, verify.OK, "enforce: a request without a valid assertion is refused (401), and each refusal is logged with mode=enforce (CLOUDFLARE_ACCESS_MODE is not set", 0},
+		"enforce":                    {set + "CLOUDFLARE_ACCESS_MODE=enforce\n", verify.OK, verify.OK, "enforce:", 0},
+		"report":                     {set + "CLOUDFLARE_ACCESS_MODE=report\n", verify.OK, verify.Info, "report: the dashboard checks every assertion and logs each refusal with mode=report", 0},
+		"off":                        {set + "CLOUDFLARE_ACCESS_MODE=off\n", verify.OK, verify.Info, "off: the dashboard checks no assertion", 0},
+		"off with a partial set":     {envAccessAUD + "=aud-site\nCLOUDFLARE_ACCESS_MODE=off\n", verify.OK, verify.Info, "set CLOUDFLARE_ACCESS_MODE=report first", 0},
+		"report with nothing set":    {"CLOUDFLARE_ACCESS_MODE=report\n", verify.OK, verify.Info, "verification is off whatever the mode", 0},
+		"nothing set":                {"", verify.OK, "", "", 0},
+		"a value it does not accept": {set + "CLOUDFLARE_ACCESS_MODE=on\n", verify.OK, verify.Problem, "CLOUDFLARE_ACCESS_MODE must be enforce, report or off", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "dashboard.env"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			v := verifyRun{dir: dir, deps: Deps{HTTPClient: withFakeSigningKeys(t, nil, 0)}}
+			v.accessSettings(t.Context())
+			if c := v.report.Checks[0]; c.Status != tc.settings {
+				t.Fatalf("settings check: %s: %s", c.Status, c.Found)
+			}
+			var mode *verify.Check
+			for i, c := range v.report.Checks {
+				if c.Name == "Access verification mode" {
+					mode = &v.report.Checks[i]
+				}
+			}
+			switch {
+			case tc.mode == "" && mode != nil:
+				t.Fatalf("a mode line with nothing configured: %+v", *mode)
+			case tc.mode == "":
+			case mode == nil:
+				t.Fatalf("no mode line: %+v", v.report.Checks)
+			case mode.Status != tc.mode || !strings.Contains(mode.Found, tc.found):
+				t.Fatalf("mode check: %s: %s", mode.Status, mode.Found)
+			case mode.Status == verify.Problem && len(mode.Do) == 0:
+				t.Fatal("a problem with nothing to do")
+			}
+			if v.report.Code() != tc.code {
+				t.Fatalf("exit code %d, want %d: %+v", v.report.Code(), tc.code, v.report.Checks)
+			}
+			var out strings.Builder
+			if err := v.report.Write(&out); err != nil {
+				t.Fatal(err)
+			}
+			if tc.mode == verify.Info && (!strings.Contains(out.String(), "For information (1; nothing to do):") || !strings.Contains(out.String(), ", 1 for information.")) {
+				t.Fatalf("an info line is not listed for information:\n%s", out.String())
+			}
+		})
+	}
+}
