@@ -161,13 +161,13 @@ export default function SettingsView({ me, helloMedia }: { me: CurrentUser; hell
       </Section>
 
       <TimezonePanel me={me} />
-      <Section title="Teams" id="teams" summary={teams ? `${teams.length} ${teams.length === 1 ? "team" : "teams"} · ${teams.reduce((n, t) => n + t.permissions.length, 0)} permission grants` : "Team membership and permissions"}>
+      <Section title="Teams" id="teams" attention={!teams && teamList.status === "error" ? "Teams unavailable" : undefined} summary={teams ? `${teams.length} ${teams.length === 1 ? "team" : "teams"} · ${teams.reduce((n, t) => n + t.permissions.length, 0)} permission grants` : "Team membership and permissions"}>
         <p class="small muted">The teams officers belong to and what each team’s members may do. People with Manage teams add, rename and remove teams; removing a team moves its people, invites and events to one you choose.</p>
         <TeamsPanel me={me} onChange={setTeams} />
       </Section>
       <ClubLinksPanel me={me} />
 
-      <Section title="Calendar" id="calendar" summary={calendar ? (calendar.mode === "google" ? "Google Calendar" : "Email invitations") : "Calendar delivery"}>
+      <Section title="Calendar" id="calendar" attention={!calendar && calendarState.status === "error" ? "Calendar settings unavailable" : undefined} summary={calendar ? (calendar.mode === "google" ? "Google Calendar" : "Email invitations") : "Calendar delivery"}>
         <CalendarPanel next="/settings" removable onState={setCalendar} />
       </Section>
       <AgentsPanel />

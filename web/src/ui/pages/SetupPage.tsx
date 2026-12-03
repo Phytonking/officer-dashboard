@@ -30,7 +30,7 @@ export function AdvancedSettings({ me, pinned, children }: { me: CurrentUser; pi
     backups.data && driveCopyWord[backups.data.driveSchedule],
   ].filter(Boolean).join(' · ');
   return <SettingsSection id="advanced" title="Advanced" pinned={pinned} summary={manager ? summary || 'Connections and install checks' : 'Dashboard tour and welcome intro'} attention={attention ?? (backups.status === 'error' ? 'Backup schedule unavailable' : undefined)}>
-    {me.orgSetupRequired && <p class="notice notice--info" role="status" data-org-setup-unfinished>
+    {me.isOwner && me.orgSetupRequired && <p class="notice notice--info" role="status" data-org-setup-unfinished>
       Organization setup is unfinished. <a href="/org-setup">Return to organization setup</a>
     </p>}
     {manager && <SetupChecklist me={me} status={status} backups={backups} />}
@@ -92,7 +92,7 @@ function SetupChecklist({ me, status, backups }: { me: CurrentUser; status: Retu
   return <div class="stack settings settings--ledger">
     <p class="page-sub">Review integration status and manage the dashboard’s Google accounts.</p>
     <div><button type="button" class="btn" onClick={status.reload}>Refresh status</button></div>
-    <Section title="Backup schedule" id="backups">
+    <Section level={3} title="Backup schedule" id="backups">
       {backups.status === 'loading' ? <Loading rows={2} label="Loading backup schedule" /> :
         backups.status === 'error' ? <ErrorState error={backups.error} onRetry={backups.reload} /> :
         <BackupScheduleForm saved={backups.data} onSaved={backups.set}
@@ -100,12 +100,12 @@ function SetupChecklist({ me, status, backups }: { me: CurrentUser; status: Retu
       <p class="field-hint">{status.data?.steps.find(step => step.key === 'backups')?.detail ??
         (status.status === 'loading' ? 'Checking the last backup…' : 'Last successful backup time unavailable.')}</p>
     </Section>
-    {me.isOwner && <Section title="Connections" id="connections"><ConnectionsPanel /></Section>}
+    {me.isOwner && <Section level={3} title="Connections" id="connections"><ConnectionsPanel /></Section>}
     {status.status === 'loading' ? <Loading rows={5} label="Loading integration status" /> : status.status === 'error' ?
       <ErrorState error={status.error} onRetry={status.reload} /> : [
-        <Section key="managed" title="Managed on the server" id="managed-on-server"><ManagedOnServer integrations={status.data.integrations.filter((item) => !HAS_OWN_SECTION.has(item.key))} /></Section>,
+        <Section level={3} key="managed" title="Managed on the server" id="managed-on-server"><ManagedOnServer integrations={status.data.integrations.filter((item) => !HAS_OWN_SECTION.has(item.key))} /></Section>,
         ...status.data.integrations.filter((item) => HAS_OWN_SECTION.has(item.key)).map((item) => (
-          <Section key={item.key} title={item.label} id={item.key}>
+          <Section level={3} key={item.key} title={item.label} id={item.key}>
             <div class="stack stack--tight">
               <div><span class={`badge ${item.state === 'connected' || item.state === 'configured' ? 'badge--positive' : item.state === 'error' ? 'badge--negative' : 'badge--attention'}`} role="status">{item.state}</span></div>
               <p style={{ overflowWrap: 'anywhere', margin: 0 }}>{item.detail}</p>
@@ -115,8 +115,8 @@ function SetupChecklist({ me, status, backups }: { me: CurrentUser; status: Retu
             </div>
           </Section>
         )),
-        can(me, 'approve_sign_in_changes') && <SignInListSetup key="sign-in-list" isOwner={me.isOwner} />,
-        <Section key="install-steps" title="Install steps" id="install-steps"><InstallSteps steps={status.data.steps} /></Section>,
+        can(me, 'approve_sign_in_changes') && <SignInListSetup key="sign-in-list" isOwner={me.isOwner} nested />,
+        <Section level={3} key="install-steps" title="Install steps" id="install-steps"><InstallSteps steps={status.data.steps} /></Section>,
       ]}
   </div>;
 }

@@ -5,8 +5,9 @@ import { settingsSection, settingsTarget } from '../../lib/settingsSections';
 /**
  * One collapsible Settings section. A `#fragment` naming the section, or anything inside it,
  * opens it and scrolls there. Its body mounts the first time it opens, so a visit to Settings
- * does not load every panel. `pinned` keeps it open with no toggle: while organization setup
- * is unfinished the owner may only stay on Advanced (lib/session.ts), so it cannot be closed.
+ * does not load every panel. The region is named by the title alone, not the summary. `pinned`
+ * keeps it open with no toggle: while organization setup is unfinished the owner sees only
+ * Advanced (SettingsPage), so closing it would leave an empty page.
  */
 export function SettingsSection({ id, title, summary, attention, pinned = false, children }: {
   id: string; title: string; summary: string; attention?: string; pinned?: boolean; children: ComponentChildren;
@@ -49,11 +50,11 @@ export function SettingsSection({ id, title, summary, attention, pinned = false,
     return () => observer.disconnect();
   }, [open, target, id]);
   const label = <>
-    <span>{title}</span>
+    <span id={id + '-title'}>{title}</span>
     <span class="settings-summary">{summary}</span>
     {attention && <span class="badge badge--attention">{attention}</span>}
   </>;
-  return <section class="settings-section" aria-labelledby={id}>
+  return <section class="settings-section" aria-labelledby={id + '-title'}>
     <h2 id={id}>
       {pinned ? <span class="settings-toggle settings-toggle--pinned">{label}</span> :
         <button type="button" class="settings-toggle" aria-expanded={open} aria-controls={id + '-panel'} onClick={() => {
