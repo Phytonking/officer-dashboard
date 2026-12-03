@@ -121,7 +121,7 @@ assume only the supplied trusted client, not an attacker who holds both credenti
 The D1 snapshots above are one off-box copy; the shared Google Drive holds another, on a
 separate path with no shared credential. On the Drive schedule (`monthly` by default,
 or `weekly`; `off` stops it, see [backup schedule](configuration.md#backup-schedule)) the
-backup sidecar also hands the period's first successful backup (the same age-over-gzip
+backup sidecar also hands the period's first scheduled backup (the same age-over-gzip
 bytes, not a second database copy) to the dashboard through `/data/drive-outbox/`:
 `dashboard-<YYYY-MM>.db.gz.age` (or `dashboard-<YYYY>-W<ww>.db.gz.age`) plus a sha256
 manifest, at most three waiting. The dashboard, which holds the Drive sign-in, uploads

@@ -126,10 +126,12 @@ that backed up hourly before 0.19.0 backs up daily after it, unless
 ([the 0.19.0 steps](deploy/updating.md#one-time-steps-after-updating-to-0190)). An
 invalid value stops the backup service with an error that names the variable.
 
-`scripts/setup verify` reads the saved schedule from the running backup service
-(or, before it has one, the seed values in `backup.env`) and allows the **last
-backup** to be one interval plus two hours old: 3 hours for `hourly`, 8 hours for
-`6h`, 26 hours for `daily`.
+`scripts/setup verify` asks the running backup service for its schedule and allows
+the **last backup** to be one interval plus two hours old: 3 hours for `hourly`, 8
+hours for `6h`, 26 hours for `daily`. When the backup service is not running, or runs
+an image from before 0.19.0, it cannot report a schedule, and **last backup** is
+`could not check`. Only when verify cannot read the Compose stack at all does it use
+the seed values in `backup.env` instead.
 
 #### Retention in the backup Worker
 
@@ -153,10 +155,11 @@ Each scheduled run also asks the Worker its revision (`GET /version`, given at m
 seconds). When the Worker reports a revision below the one the backup service needs,
 it alerts through `DISCORD_WEBHOOK_URL`, once for each pair of revisions (recorded in
 `.sink-revision-alert` beside the database). From 0.19.0 that is revision 5, so a
-Worker deployed before 0.19.0 alerts until it is redeployed
-([the 0.19.0 steps](deploy/updating.md#one-time-steps-after-updating-to-0190)); a
-Worker from before the endpoint (which answers 404) is never alerted on. The check
-never stops a backup.
+Worker deployed before 0.19.0 alerts once after the update, and `scripts/setup verify`
+keeps reporting it until the Worker is redeployed
+([the 0.19.0 steps](deploy/updating.md#one-time-steps-after-updating-to-0190)). A
+Worker from before the endpoint (which answers 404) counts as revision 1, so it alerts
+once too. The check never stops a backup.
 
 From revision 3 the backup Worker sends its own Discord alerts, when it holds the
 `DISCORD_WEBHOOK_URL` secret (`scripts/setup apply` sets it from
