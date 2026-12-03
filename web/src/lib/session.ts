@@ -10,7 +10,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, ApiCallError, permissions, PERMISSIONS_EVENT, redirectToLogin } from './api/client';
 import type { CurrentUser as ApiUser, Permission } from './contracts';
-import { settingsSection, settingsTarget } from './settingsSections';
 import { initTimezone } from './timezone';
 
 export type CurrentUser = ApiUser & { orgSetupRequired?: boolean; permissions?: readonly Permission[] };
@@ -27,6 +26,7 @@ const listeners = new Set<() => void>();
 
 const ORG_SETUP = '/org-setup';
 const SETUP = '/setup';
+const SETTINGS = '/settings';
 const ONBOARDING = '/onboarding';
 const here = () => location.pathname.replace(/\/+$/, '') || '/';
 /**
@@ -39,9 +39,11 @@ const here = () => location.pathname.replace(/\/+$/, '') || '/';
 function setupRedirect({ user, onboarding, orgSetupRequired }: { user: ApiUser; onboarding: unknown; orgSetupRequired: boolean }): string | null {
   const path = here();
   if (orgSetupRequired && user.isOwner) {
-    // The owner can still open Settings › Advanced (Google accounts, install steps): it links back.
-    // SettingsPage shows only that section then, pinned open, so the fragment stays put.
-    if (path === ORG_SETUP || path === SETUP || (path === '/settings' && settingsSection(settingsTarget()) === 'advanced')) return null;
+    // The owner can still open Settings (Google accounts, install steps): SettingsPage shows only
+    // Advanced then, pinned open, and it links back. Any /settings URL is allowed, with or without
+    // a fragment: the Drive and org Google sign-ins return to /settings?drive=… or ?orgGoogle=…,
+    // and their panels then drop the query.
+    if (path === ORG_SETUP || path === SETUP || path === SETTINGS) return null;
     return ORG_SETUP;
   }
   if (onboarding && path !== ONBOARDING && path !== ORG_SETUP) return ONBOARDING;
