@@ -180,6 +180,143 @@ may not understand a database a newer one has changed. If you must go back acros
 database change, the safe route is a restore from a backup taken before the update
 ([Updates and recovery](upgrade-existing.md)), which loses what was entered since.
 
+## One-time steps after updating to 0.19.0
+
+0.19.0 makes the backup schedule configurable and changes its defaults: one Cloudflare
+D1 backup a day at 03:00 UTC (it was every hour) and one Google Drive copy a month (it
+was every day, plus a monthly copy). It also carries revision 5 of the backup Worker,
+which keeps monthly recovery points and expires old hourly snapshots
+([backup schedule and retention](../configuration.md#backup-schedule)). Step 1 has to
+happen **before** the update; the others after it ([step 3](#3-update-now)).
+
+### 1. Before updating: choose the backup schedule
+
+The schedule is saved in the dashboard database. The first time the 0.19.0 backup
+service runs, it fills it in from `backup.env`, using the defaults for anything not
+set there, and never reads those settings again. So an install that backs up every
+hour today **backs up once a day after the update**, unless `backup.env` says
+otherwise first.
+
+To keep hourly backups (or to pick another schedule), add the settings you want to
+`<install-dir>/server/deploy/backup.env` before you start the update:
+
+```sh
+BACKUP_D1_SCHEDULE=hourly
+```
+
+The other choices are `6h` and `daily` for `BACKUP_D1_SCHEDULE`, the UTC hour of the
+daily backup in `BACKUP_D1_UTC_HOUR` (default `3`), and `off`, `weekly` or `monthly`
+for `BACKUP_DRIVE_SCHEDULE`. Nothing needs restarting: the update starts the backup
+service afresh, and it reads `backup.env` then.
+
+*To see what was saved,* after the update:
+
+```sh
+cd <install-dir>/server/deploy
+docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml \
+  exec -T backup /app/dashboard-backup schedule
+```
+
+*You should see* `{"d1Schedule":"hourly","d1UtcHour":3,"driveSchedule":"monthly"}`, or
+`"daily"` if you kept the default.
+
+*If you updated first,* changing `backup.env` no longer does anything. Change the
+saved schedule with `PUT /api/settings/backups` ([API](../api.md#backup-schedules)):
+sign in to the dashboard as someone with **Manage connections**, open the browser's
+developer console on a dashboard page, and run
+
+```js
+fetch('/api/settings/backups', {method: 'PUT', headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify({d1Schedule: 'hourly', driveSchedule: 'monthly'})}).then(r => r.json()).then(console.log)
+```
+
+The backup service picks the change up within a minute. A Settings page for the same
+choice is coming in a later release.
+
+### 2. Redeploy the backup Worker at revision 5
+
+Setup never uploads over an existing Worker
+([why](../configuration.md#the-backup-worker)), so an install made before 0.19.0 keeps
+its old Worker until you redeploy it. Backups keep working meanwhile, but the old
+Worker keeps only the newest 30 daily snapshots (no monthly ones), the backup service
+alerts on Discord once that the Worker is out of date, and `scripts/setup verify`
+reports **backup Worker revision** as a problem.
+
+1. **Make a short-lived Cloudflare token** (**Manage account** → **Account API
+   tokens** → **Create token** → **Create custom token**), limited to your account,
+   expiring in a day:
+   - **Account** → **Workers Scripts** → **Edit**: needed.
+   - **Account** → **D1** → **Edit**: only for the migration step below.
+   - **Zone** → **Workers Routes** → **Edit**, on the dashboard's zone: possibly
+     needed for Wrangler to keep the Worker's custom domain; add it if the deploy
+     is refused without it.
+2. **Deploy**, on a computer with Node, from the `v0.19.0` tag of this repository.
+   In `server/deploy/backup-sink/wrangler.toml`, set `database_id` to your backup
+   database's ID (Cloudflare dashboard → **Storage & databases** → **D1** →
+   `dashboard-backups`, or its prefixed name, in which case set `database_name` to it
+   too), and add your backup hostname as in
+   [fresh install step 4, item 6](fresh-install.md#4-prepare-encrypted-backups).
+   Then, in `server/deploy/backup-sink`:
+
+   ```sh
+   npm ci
+   read -rs CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN   # paste the token; it is not shown
+   export CLOUDFLARE_ACCOUNT_ID=<your account ID>
+   npx wrangler d1 migrations apply BACKUPS --remote   # only for a Worker older than revision 3
+   npx wrangler deploy --keep-vars --var SINK_REVISION:5
+   unset CLOUDFLARE_API_TOKEN
+   ```
+
+   Revision 5 adds no migration. The migration step matters only for a Worker
+   deployed before 0.18.0 that never got revision 3's table; on any other it finds
+   nothing to apply. The deploy keeps the Worker's secrets and its other variables.
+3. **Tidy up:** delete the token in Cloudflare. Then check, on the host, as in
+   [step 5](#5-check).
+
+### 3. If you run `scripts/setup apply`: check Access verification
+
+0.19.0 needs no `setup apply`. If you run it anyway (for another one-time step, or
+to give the Worker its webhook), know that it treats a **commented-out**
+`CLOUDFLARE_ACCESS_TEAM_DOMAIN`, `CLOUDFLARE_ACCESS_AUD` or
+`CLOUDFLARE_ACCESS_SERVICE_AUD` line in `server/deploy/dashboard.env` as missing and
+writes all three back. The next time the dashboard container is recreated (the next
+update, for example), Access verification is on again. If you turned it off by
+commenting those lines out
+([as above](#one-time-step-sign-in-emails-for-an-install-that-already-runs)), open
+`dashboard.env` after every `setup apply` and comment them out again until the cause
+is fixed.
+
+### 4. Google Drive: `Backups/daily` is no longer pruned
+
+Drive copies now go to `Backups/monthly` (or `Backups/weekly`), and only that folder is
+pruned, to its newest 12 copies. `Backups/daily` keeps the up to 30 daily copies made
+before 0.19.0 for good. They stay restorable (`drive-backup list --kind daily`,
+[Drive restore](../deployment.md#a-second-independent-copy-in-google-drive)); delete the
+folder by hand in Drive once you no longer want them.
+
+### 5. Check
+
+```sh
+<install-dir>/scripts/setup verify
+```
+
+*You should see,* under **Backups**, once the Worker is redeployed:
+
+```text
+  ok               backup Worker revision: revision 5
+  ok               last backup: 2026-12-03 03:00 UTC (5h12m0s ago)
+```
+
+The **last backup** may be up to 26 hours old on the `daily` schedule (3 hours on
+`hourly`, 8 on `6h`); it is a problem after that. Before the redeploy, the revision
+line reads `problem … revision 4` (or 3), with "redeploy the Worker … to enable
+revision 5 retention" under **Needs your attention**.
+
+For a restore drill: the updater's pre-update snapshot is stored as an hourly snapshot,
+and on the `daily` schedule revision 5 deletes hourly snapshots after 48 hours. To
+restore that exact snapshot, do it by ID within two days of the update
+([restore drill](upgrade-existing.md#monthly-restore-drill)).
+
 ## One-time step after updating to 0.18.0: grant permissions to teams
 
 0.18.0 replaces the officer, director and leadership ranks with permissions that
@@ -211,7 +348,10 @@ Setup never uploads over an existing Worker, so an install made before 0.18.0 ke
 its old Worker until you redeploy it. Backups keep working meanwhile, but
 `scripts/setup verify` reports **backup Worker revision** as a problem.
 
-Do it once, after the update itself ([step 3](#3-update-now)):
+Do it once, after the update itself ([step 3](#3-update-now)). Updating straight to
+0.19.0 or later, do item 1 as in
+[0.19.0 step 2](#2-redeploy-the-backup-worker-at-revision-5) instead, with its
+migration step; items 2 and 3 still apply.
 
 1. **Redeploy the Worker,** on a computer with Node and Wrangler signed in to your
    Cloudflare account. In this release's `server/deploy/backup-sink`, set
