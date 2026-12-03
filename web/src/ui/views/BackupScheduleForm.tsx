@@ -5,7 +5,9 @@ import { errorMessage } from '../components/states';
 
 const recoveryWindow = { hourly: '1 hour', '6h': '6 hours', daily: '24 hours' };
 
-export function BackupScheduleForm({ saved, onSaved }: { saved: BackupSettings; onSaved: (settings: BackupSettings) => void }) {
+/** `driveConnected`: whether a Google Drive account takes the copies; undefined while unknown. */
+export function BackupScheduleForm({ saved, onSaved, driveConnected }: { saved: BackupSettings; onSaved: (settings: BackupSettings) => void; driveConnected?: boolean }) {
+  const hour = String(saved.d1UtcHour).padStart(2, '0') + ':00 UTC';
   const [d1, setD1] = useState(saved.d1Schedule);
   const [drive, setDrive] = useState(saved.driveSchedule);
   const [busy, setBusy] = useState(false);
@@ -37,10 +39,10 @@ export function BackupScheduleForm({ saved, onSaved }: { saved: BackupSettings; 
       <label class="field">Cloudflare D1 backups
         <select class="select" value={d1} disabled={busy} aria-describedby="backup-d1-hint"
           onChange={e => setD1(e.currentTarget.value as BackupSettings['d1Schedule'])}>
-          <option value="hourly">Hourly</option><option value="6h">Every 6 hours</option><option value="daily">Daily</option>
+          <option value="hourly">Hourly</option><option value="6h">Every 6 hours</option><option value="daily">Daily at {hour}</option>
         </select>
       </label>
-      <p id="backup-d1-hint" class="field-hint">Cloudflare keeps an encrypted database backup. Up to {recoveryWindow[d1]} of changes could be lost between successful backups.</p>
+      <p id="backup-d1-hint" class="field-hint">Cloudflare keeps an encrypted database backup. Up to {recoveryWindow[d1]} of changes could be lost between successful backups.{d1 === 'daily' && ` The daily backup runs at ${hour}.`}</p>
       <label class="field">Google Drive copies
         <select class="select" value={drive} disabled={busy} aria-describedby="backup-drive-hint"
           onChange={e => setDrive(e.currentTarget.value as BackupSettings['driveSchedule'])}>
@@ -48,6 +50,9 @@ export function BackupScheduleForm({ saved, onSaved }: { saved: BackupSettings; 
         </select>
       </label>
       <p id="backup-drive-hint" class="field-hint">{drive === 'off' ? 'Scheduled Drive copies are off.' : 'An encrypted copy goes to the connected Drive account ' + drive + '.'}</p>
+      {drive !== 'off' && driveConnected === false && <p class="notice notice--attention" role="status" data-backup-drive-missing>
+        No Google Drive account is connected, so no Drive copies are made until one is. <a href="#drive">Connect Google Drive</a>
+      </p>}
     </div>
     <div><button class="btn btn--primary" type="submit" disabled={busy || !changed}>{busy ? 'Saving…' : 'Save backup schedule'}</button></div>
     {error && <p role="alert" class="field-error">{error}</p>}

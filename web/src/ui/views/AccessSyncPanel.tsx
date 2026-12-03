@@ -299,7 +299,7 @@ export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus
 }
 
 /**
- * The sign-in list on the Setup page and in organization setup's review step: whether the
+ * The sign-in list in Settings › Advanced and in organization setup's review step: whether the
  * dashboard manages it, and, when the first sync is waiting for approval, the preview with
  * the approve action right there.
  */
