@@ -332,12 +332,15 @@ not touched: it stays your break-glass list, so keep your own email in it.
    *You should see* a plan with exactly two steps, the group and its place in the
    policy, the question to type the hostname, `read back: ok` for both, and then
    `update` beside six settings under **Access verification in dashboard.env** and
-   **Sign-in email sync**, plus `CLOUDFLARE_ACCESS_MODE = report` when this run is the one
-   turning verification on and the mode was not set. Report mode checks every assertion
-   and logs each refusal but refuses nothing, so this restart cannot lock anyone out;
-   [switch to enforce](#re-enable-access-verification) once the log is clean. Run the
-   same command a second time if you like: it reports `Nothing to create`, `exists` six
-   times and that the mode is kept, and changes nothing.
+   **Sign-in email sync**. When this run is the one turning verification on and the mode
+   was not set, the Access verification heading has a seventh row,
+   `update       dashboard.env CLOUDFLARE_ACCESS_MODE  = report`, followed by a line
+   starting `CLOUDFLARE_ACCESS_MODE=report: the dashboard checks every assertion and logs
+   each refusal, but refuses nothing yet.` Report mode refuses nothing, so this restart
+   cannot lock anyone out; [switch to enforce](#re-enable-access-verification) once the
+   log is clean. Run the same command a second time if you like: it reports
+   `Nothing to create`, `exists` six times and `CLOUDFLARE_ACCESS_MODE=report is kept as it
+   is; setup never changes it.`, and changes nothing.
 
 5. **Restart the dashboard** so it reads the new settings:
 
@@ -404,7 +407,18 @@ the assertion Cloudflare Access adds to each request, once all three settings ar
 
 Report mode never relaxes the dashboard's own sign-in: sessions, service tokens and OAuth
 tokens are required as always. An unknown value stops the dashboard at startup, like a
-partial set of the three settings.
+partial set of the three settings. Two sign-in email rules apply only in `enforce` mode,
+because only then does every request carry a verified email: an owner may change their own
+sign-in email only to the address they signed in to Cloudflare with, and organization
+setup shows the owner's sign-in email read-only. In `report` and `off` the owner can type
+it, as on an install without verification.
+
+**Before going back to an older image** (one released before `CLOUDFLARE_ACCESS_MODE`
+existed, by hand or as in [Going back to an older version on
+purpose](#7-going-back-to-an-older-version-on-purpose)): an older dashboard ignores the
+mode and enforces whenever the three settings are set. Setting `report` or `off` is not
+enough there. Comment out the three `CLOUDFLARE_ACCESS_*` settings first, and do not run
+`scripts/setup apply` until you are back on a version that reads the mode.
 
 1. **Set report mode.** In `server/deploy/dashboard.env`, make sure the three settings are
    set and not commented out (`scripts/setup apply` writes them, together with
@@ -414,8 +428,8 @@ partial set of the three settings.
    CLOUDFLARE_ACCESS_MODE=report
    ```
 
-   Run `<install-dir>/scripts/setup verify`: **Access verification mode** says `info` and
-   `report`. A **problem** on **Access verification settings** (an audience or team that
+   Run `<install-dir>/scripts/setup verify`: **Access verification mode** says `pending`,
+   `report mode: switch to enforce after 24h with zero refusals`. A **problem** on **Access verification settings** (an audience or team that
    does not match the application Cloudflare sends people to) is what enforce would refuse;
    fix that first.
 
@@ -429,13 +443,14 @@ partial set of the three settings.
    Its log says `Cloudflare Access verification in report mode` near the start.
 
 3. **Watch the log for at least 24 hours** of normal use, including a browser sign-in, an
-   agent or MCP call and a scheduled service call (ingest, purchasing agent):
+   agent or MCP call and a scheduled service call (ingest, purchasing agent). From
+   `<install-dir>/server/deploy`, list the refusals of the last day:
 
    ```sh
-   docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml logs --since 24h dashboard | grep -i access
+   docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml logs --since 24h dashboard | grep 'Cloudflare Access assertion refused'
    ```
 
-   Each `Cloudflare Access assertion refused ... mode=report` line is a request enforce
+   No output means no refusals. Each `Cloudflare Access assertion refused ... mode=report` line is a request enforce
    would have refused. It names the `reason` (`missing_assertion`, `wrong_audience`,
    `wrong_issuer`, `expired`, `not_yet_valid`, `bad_signature`, `keys_unavailable`,
    `malformed`), the application (`app=site` or `app=services`), the path and the token's

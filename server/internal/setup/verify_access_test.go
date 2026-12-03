@@ -73,8 +73,10 @@ func TestVerifyComparesTheSiteAudienceWithCloudflaresSignIn(t *testing.T) {
 	}
 }
 
-// Verify states the Access mode: enforce (or unset) is ok, report and off are listed for
-// information and never change the exit code, and a value the dashboard refuses is a problem.
+// Verify states the Access mode: enforce (or unset) is ok, report is pending (switch to
+// enforce later), off is for information, neither changes the exit code, and a value the
+// dashboard refuses is a problem. With off, a partial or stale set of the three settings is
+// still named (for information), because switching back would fail.
 func TestVerifyReportsTheAccessMode(t *testing.T) {
 	const set = envAccessTeam + "=club.cloudflareaccess.com\n" + envAccessAUD + "=aud-site\n" + envAccessSvcAUD + "=aud-services\n"
 	for name, tc := range map[string]struct {
@@ -86,9 +88,10 @@ func TestVerifyReportsTheAccessMode(t *testing.T) {
 	}{
 		"unset":                      {set, verify.OK, verify.OK, "enforce: a request without a valid assertion is refused (401), and each refusal is logged with mode=enforce (CLOUDFLARE_ACCESS_MODE is not set", 0},
 		"enforce":                    {set + "CLOUDFLARE_ACCESS_MODE=enforce\n", verify.OK, verify.OK, "enforce:", 0},
-		"report":                     {set + "CLOUDFLARE_ACCESS_MODE=report\n", verify.OK, verify.Info, "report: the dashboard checks every assertion and logs each refusal with mode=report", 0},
+		"report":                     {set + "CLOUDFLARE_ACCESS_MODE=report\n", verify.OK, verify.Pending, "report mode: switch to enforce after 24h with zero refusals", 0},
 		"off":                        {set + "CLOUDFLARE_ACCESS_MODE=off\n", verify.OK, verify.Info, "off: the dashboard checks no assertion", 0},
-		"off with a partial set":     {envAccessAUD + "=aud-site\nCLOUDFLARE_ACCESS_MODE=off\n", verify.OK, verify.Info, "set CLOUDFLARE_ACCESS_MODE=report first", 0},
+		"off with a partial set":     {envAccessAUD + "=aud-site\nCLOUDFLARE_ACCESS_MODE=off\n", verify.Info, verify.Info, "set CLOUDFLARE_ACCESS_MODE=report first", 0},
+		"off with a stale set":       {envAccessTeam + "=club.example\n" + envAccessAUD + "=aud-site\n" + envAccessSvcAUD + "=aud-services\nCLOUDFLARE_ACCESS_MODE=off\n", verify.Info, verify.Info, "off: the dashboard checks no assertion", 0},
 		"report with nothing set":    {"CLOUDFLARE_ACCESS_MODE=report\n", verify.OK, verify.Info, "verification is off whatever the mode", 0},
 		"nothing set":                {"", verify.OK, "", "", 0},
 		"a value it does not accept": {set + "CLOUDFLARE_ACCESS_MODE=on\n", verify.OK, verify.Problem, "CLOUDFLARE_ACCESS_MODE must be enforce, report or off", 1},
@@ -102,6 +105,8 @@ func TestVerifyReportsTheAccessMode(t *testing.T) {
 			v.accessSettings(t.Context())
 			if c := v.report.Checks[0]; c.Status != tc.settings {
 				t.Fatalf("settings check: %s: %s", c.Status, c.Found)
+			} else if c.Status == verify.Info && !strings.Contains(c.Found, "ignored while CLOUDFLARE_ACCESS_MODE=off, but switching to report or enforce would fail: ") {
+				t.Fatalf("settings check under off: %s", c.Found)
 			}
 			var mode *verify.Check
 			for i, c := range v.report.Checks {
@@ -127,8 +132,12 @@ func TestVerifyReportsTheAccessMode(t *testing.T) {
 			if err := v.report.Write(&out); err != nil {
 				t.Fatal(err)
 			}
-			if tc.mode == verify.Info && (!strings.Contains(out.String(), "For information (1; nothing to do):") || !strings.Contains(out.String(), ", 1 for information.")) {
-				t.Fatalf("an info line is not listed for information:\n%s", out.String())
+			switch text := out.String(); {
+			case tc.mode == verify.Pending && (!strings.Contains(text, "Needs your attention (1):") || !strings.Contains(text, "- pending: Access sync: Access verification mode") ||
+				!strings.Contains(text, "logs --since 24h dashboard | grep 'Cloudflare Access assertion refused'") || !strings.Contains(text, ", 1 pending.") || strings.Contains(text, "nothing to do")):
+				t.Fatalf("report mode is not listed as a step still to take:\n%s", text)
+			case tc.mode == verify.Info && (!strings.Contains(text, "For information (") || !strings.Contains(text, " for information.")):
+				t.Fatalf("an info line is not listed for information:\n%s", text)
 			}
 		})
 	}

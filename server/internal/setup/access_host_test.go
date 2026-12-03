@@ -111,14 +111,14 @@ func TestApplyStartsVerificationInReportModeAndKeepsASetMode(t *testing.T) {
 		before, mode, says string
 		written            bool
 	}{
-		"fresh":                         {"APP_URL=https://dash.club.example\n", "report", "CLOUDFLARE_ACCESS_MODE=report: the dashboard checks every assertion", true},
+		"fresh":                         {"APP_URL=https://dash.club.example\n", "report", "CLOUDFLARE_ACCESS_MODE=report: the dashboard checks every assertion and logs each refusal, but refuses nothing yet. After restarting, watch the refusals for a day of normal use (in server/deploy: `docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml logs --since 24h dashboard | grep 'Cloudflare Access assertion refused'`)", true},
 		"commented out after rollback":  {commented, "report", "refuses nothing yet", true},
 		"one of the three missing":      {team + "CLOUDFLARE_ACCESS_AUD=aud-site\n", "report", "refuses nothing yet", true},
 		"a commented-out mode":          {commented + "#CLOUDFLARE_ACCESS_MODE=off\n", "report", "refuses nothing yet", true},
 		"off":                           {commented + "CLOUDFLARE_ACCESS_MODE=off\n", "off", "CLOUDFLARE_ACCESS_MODE=off is kept as it is", true},
 		"report":                        {commented + "CLOUDFLARE_ACCESS_MODE=report\n", "report", "CLOUDFLARE_ACCESS_MODE=report is kept as it is", true},
 		"enforce chosen by hand":        {commented + "CLOUDFLARE_ACCESS_MODE=enforce\n", "enforce", "CLOUDFLARE_ACCESS_MODE=enforce is kept as it is", true},
-		"a value the dashboard refuses": {"CLOUDFLARE_ACCESS_MODE=Bogus\n", "Bogus", "CLOUDFLARE_ACCESS_MODE=Bogus is kept as it is", true},
+		"a value the dashboard refuses": {"CLOUDFLARE_ACCESS_MODE=Bogus\n", "Bogus", "problem      dashboard.env CLOUDFLARE_ACCESS_MODE  is \"Bogus\", which the dashboard does not accept: it will refuse to start", true},
 		"all three set, no mode":        {set, "", "CLOUDFLARE_ACCESS_MODE is not set, so the dashboard enforces", false},
 		"all three set, off":            {set + "CLOUDFLARE_ACCESS_MODE=off\n", "off", "CLOUDFLARE_ACCESS_MODE=off is kept as it is", false},
 	} {

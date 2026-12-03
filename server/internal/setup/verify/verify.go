@@ -23,6 +23,10 @@ const (
 	// Info is a check that found nothing wrong but a state worth knowing, such as a
 	// setting deliberately left in a transitional mode. It never changes the exit code.
 	Info Status = "info"
+	// Pending is a check that found nothing wrong now but a step still to take later, such
+	// as Access report mode awaiting the switch to enforce. It is listed under "Needs your
+	// attention" with what to do, and never changes the exit code.
+	Pending Status = "pending"
 )
 
 // Check is one line of the report. Found and Expected are plain sentences; Do holds one
@@ -135,14 +139,19 @@ func (r *Report) Write(w io.Writer, hide ...string) error {
 		b.WriteString(att.String())
 	}
 	fmt.Fprintf(&b, "\n%d ok, %d %s, %d could not be checked", r.Count(OK), r.Count(Problem), plural(r.Count(Problem), "problem", "problems"), r.Count(Unchecked))
+	if n := r.Count(Pending); n > 0 {
+		fmt.Fprintf(&b, ", %d pending", n)
+	}
 	if n := r.Count(Info); n > 0 {
 		fmt.Fprintf(&b, ", %d for information", n)
 	}
 	b.WriteString(".\n")
-	switch r.Code() {
-	case 0:
+	switch {
+	case r.Code() == 0 && r.Count(Pending) > 0:
+		b.WriteString("No problem found; the pending items above are steps still to take.\n")
+	case r.Code() == 0:
 		b.WriteString("The install works as the documentation describes.\n")
-	case 3:
+	case r.Code() == 3:
 		b.WriteString("No problem found, but not everything could be checked: see the items above.\n")
 	}
 	out := b.String()

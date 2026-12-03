@@ -80,6 +80,11 @@ func sameAsAnalyticsToken(dir, tok string) bool {
 	return err == nil && strings.TrimSpace(string(raw)) == tok
 }
 
+// accessRefusalWatch is the command, run in server/deploy, that lists the refusals report
+// mode logged in the last day. It matches only the refusal line (api.logRefusal), not the
+// startup, tolerance or sign-in sync lines that also mention Access.
+const accessRefusalWatch = "`docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml logs --since 24h dashboard | grep 'Cloudflare Access assertion refused'`"
+
 // accessVerificationKVs is what an apply writes for Access verification: the three settings
 // and, when this run is the one turning verification on (any of the three is unset, so a
 // write here enables it) and CLOUDFLARE_ACCESS_MODE is not set, CLOUDFLARE_ACCESS_MODE=report.
@@ -172,8 +177,14 @@ func accessHostValues(ctx context.Context, deps Deps, dir string, owner hostfile
 		switch mode := realValue(dir, "dashboard.env", cloudflare.AccessModeEnv); {
 		case wrote && firstReport:
 			fmt.Fprintln(out, "  "+cloudflare.AccessModeEnv+"=report: the dashboard checks every assertion and logs each refusal, but refuses nothing yet. "+
-				"Watch `docker compose logs dashboard | grep -i access` for a day of normal use; once it shows no refusals, set "+cloudflare.AccessModeEnv+"=enforce and recreate the dashboard (docs/deploy/updating.md).")
+				"After restarting, watch the refusals for a day of normal use (in server/deploy: "+accessRefusalWatch+"); once a full day shows none, set "+
+				cloudflare.AccessModeEnv+"=enforce and recreate the dashboard (docs/deploy/updating.md, \"Re-enable Access verification\").")
 		case mode != "":
+			if _, err := cloudflare.ParseAccessMode(mode); err != nil {
+				fmt.Fprintf(out, "  %-11s  dashboard.env %s  is %q, which the dashboard does not accept: it will refuse to start. Set it to report, enforce or off by hand; setup never changes it\n",
+					"problem", cloudflare.AccessModeEnv, mode)
+				break
+			}
 			fmt.Fprintf(out, "  %s=%s is kept as it is; setup never changes it.\n", cloudflare.AccessModeEnv, mode)
 		case done:
 			fmt.Fprintln(out, "  "+cloudflare.AccessModeEnv+" is not set, so the dashboard enforces: a request without a valid assertion is refused.")

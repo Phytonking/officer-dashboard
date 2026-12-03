@@ -157,3 +157,44 @@ func TestAccessEnforceModeStillRefuses(t *testing.T) {
 	}
 	expectStatus(t, "valid assertion, enforce", e.get("/api/me", through(e.officer(), a.person("priya.signin@example.org"))), 200)
 }
+
+// The two email rules that rely on every request carrying a verified email apply only in
+// enforce mode. In report mode a request may arrive with no assertion, so they behave as
+// with verification off: organization setup lets the owner type over their school email
+// (orgSetupSignInEmailPut), and an owner may change their own sign-in email to an address
+// no assertion proved (userEmailPatch). Enforce refuses both.
+func TestReportModeEmailRulesBehaveAsOff(t *testing.T) {
+	for _, mode := range []cloudflare.AccessMode{cloudflare.AccessReport, cloudflare.AccessEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			a := newAccessSigner(t)
+			a.verifier.mode = mode
+			e, ownerID := newBareEnv(t, func(c *Config) { c.Access = a.verifier })
+			owner := through(e.as(ownerID), a.person("first.owner@example.org"))
+			e.mustOK(e.get("/api/me", owner))
+			if got := accessEmailOf(e, ownerID); got != "first.owner@example.org" {
+				t.Fatalf("%s did not capture a verified email: %v", mode, got)
+			}
+			enforce := mode == cloudflare.AccessEnforce
+			if got := e.mustOK(e.get("/api/org-setup/sign-in-email", owner)); got.at("verified") != enforce {
+				t.Fatalf("verified = %v in %s mode", got.at("verified"), mode)
+			}
+			// Organization setup: typing over the captured school email.
+			put := e.do("PUT", "/api/org-setup/sign-in-email", map[string]any{"accessEmail": "typed@example.org"}, owner)
+			if enforce {
+				expectStatus(t, "enforce: typing over a verified sign-in email", put, 409)
+			} else if put.Status != 200 || accessEmailOf(e, ownerID) != "typed@example.org" {
+				t.Fatalf("report: typing over the sign-in email → %d %s, access email %v", put.Status, put.Raw, accessEmailOf(e, ownerID))
+			}
+			// The Officers page: the owner changes their own sign-in email to an address the
+			// request's assertion does not prove.
+			patch := e.do("PATCH", "/api/admin/users/"+ownerID, map[string]any{"schoolEmail": "elsewhere@example.org"}, owner)
+			if enforce {
+				if patch.Status != 403 || !strings.Contains(string(patch.Raw), "address you signed in with") {
+					t.Fatalf("enforce: own change to an unproven address → %d %s", patch.Status, patch.Raw)
+				}
+			} else if patch.Status != 200 || accessEmailOf(e, ownerID) != "elsewhere@example.org" {
+				t.Fatalf("report: own change → %d %s, access email %v", patch.Status, patch.Raw, accessEmailOf(e, ownerID))
+			}
+		})
+	}
+}

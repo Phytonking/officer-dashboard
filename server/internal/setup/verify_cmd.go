@@ -653,13 +653,13 @@ func (v *verifyRun) siteAudience(ctx context.Context, c *verify.Check, team, aud
 }
 
 // accessMode reports CLOUDFLARE_ACCESS_MODE: what the dashboard does with an assertion
-// that does not verify. Enforce (or unset) is ok. Report and off are deliberate, temporary
-// states, listed for information with the way back to enforce. A value the dashboard does
-// not accept is a problem, because it then does not start.
+// that does not verify. Enforce (or unset) is ok. Report is a temporary state with a step
+// still to take (pending: switch to enforce after a day with no refusals). Off is listed for
+// information with the way back. A value the dashboard does not accept is a problem,
+// because it then does not start.
 func (v *verifyRun) accessMode(sec, raw string, mode cloudflare.AccessMode, err error, configured bool) {
 	env := cloudflare.AccessModeEnv
 	c := verify.Check{Section: sec, Name: "Access verification mode", Expected: env + "=enforce (or unset) once report mode has logged no refusals for a day of normal use"}
-	watch := "`docker compose logs dashboard | grep -i access`"
 	switch {
 	case err != nil:
 		c.Status, c.Found = verify.Problem, err.Error()+": the dashboard does not start"
@@ -672,8 +672,9 @@ func (v *verifyRun) accessMode(sec, raw string, mode cloudflare.AccessMode, err 
 	case !configured:
 		c.Status, c.Found = verify.Info, env+"="+string(mode)+", but the three settings are not all set, so verification is off whatever the mode"
 	case mode == cloudflare.AccessReport:
-		c.Status, c.Found = verify.Info, "report: the dashboard checks every assertion and logs each refusal with mode=report, but refuses no request. "+
-			"Once "+watch+" has shown no refusals for a day of normal use, set "+env+"=enforce and recreate the dashboard"
+		c.Status, c.Found = verify.Pending, "report mode: switch to enforce after 24h with zero refusals. Until then the dashboard checks every assertion and logs each refusal with mode=report, but refuses no request"
+		c.Do = []string{"in server/deploy, list the last day's refusals with " + accessRefusalWatch + "; once a full day of normal use shows none, set " + env +
+			"=enforce in dashboard.env and recreate the dashboard (docs/deploy/updating.md, \"Re-enable Access verification\")"}
 	default:
 		c.Status, c.Found = verify.OK, "enforce: a request without a valid assertion is refused (401), and each refusal is logged with mode=enforce"
 		if raw == "" {
@@ -698,10 +699,8 @@ func (v *verifyRun) accessSettings(ctx context.Context) {
 	team, aud, svc := get(envAccessTeam), get(envAccessAUD), get(envAccessSvcAUD)
 	rawMode := get(cloudflare.AccessModeEnv)
 	mode, modeErr := cloudflare.ParseAccessMode(rawMode)
+	off := modeErr == nil && mode == cloudflare.AccessOff
 	switch n := count(team, aud, svc); {
-	case modeErr == nil && mode == cloudflare.AccessOff:
-		// The dashboard reads none of the three while the mode is off (api.NewAccessVerifierMode).
-		c.Status, c.Found = verify.OK, fmt.Sprintf("not checked: %s=off, so the dashboard ignores them (%d of the three set)", cloudflare.AccessModeEnv, n)
 	case n == 0:
 		c.Status, c.Found = verify.OK, "off: none of the three is set, so the dashboard does not check Cloudflare's assertion and cannot learn the email a person signed in with; "+again
 	case n < 3:
@@ -717,6 +716,17 @@ func (v *verifyRun) accessSettings(ctx context.Context) {
 		} else {
 			c.Status, c.Found = verify.OK, "all three set for "+team+" and usable signing keys loaded"
 			v.siteAudience(ctx, &c, team, aud, svc)
+		}
+	}
+	if off {
+		// The dashboard reads none of the three while the mode is off
+		// (api.NewAccessVerifierMode), so nothing here stops it now. What would stop it, or
+		// refuse every request, once the mode is switched to report or enforce is still said.
+		switch c.Status {
+		case verify.Problem:
+			c.Status, c.Found = verify.Info, "ignored while "+cloudflare.AccessModeEnv+"=off, but switching to report or enforce would fail: "+c.Found
+		case verify.OK:
+			c.Found = "ignored while " + cloudflare.AccessModeEnv + "=off; " + c.Found
 		}
 	}
 	v.add(c)
