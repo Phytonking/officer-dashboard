@@ -14,7 +14,8 @@ async function mockSettings(page: Page, access: Access, unfinished = false) {
     '/api/subteams': { subteams: [{ id: 'events', name: 'Events', members: 2, handlesDesign: false, permissions: [] }] },
     '/api/settings/backups': { d1Schedule: 'daily', d1UtcHour: 17, driveSchedule: 'monthly' },
     '/api/setup/status': {
-      integrations: [{ key: 'drive', label: 'Google Drive', state: 'missing', action: 'connect', detail: 'A'.repeat(200), docs: 'https://example.org' }],
+      integrations: [{ key: 'drive', label: 'Google Drive', state: 'missing', action: 'connect', detail: 'A'.repeat(200), docs: 'https://example.org' },
+        { key: 'org-calendar', label: 'Org Google Calendar', state: 'connected', action: 'none', detail: 'Connected.', docs: 'https://example.org' }],
       steps: [{ key: 'owner', label: 'Owner', state: 'todo', detail: 'Review the install', command: 'scripts/setup verify' },
         { key: 'backups', label: 'Backups', state: 'done', detail: 'The last backup succeeded 2026-12-02 03:00 UTC.', command: 'scripts/setup verify' }],
     },
@@ -130,13 +131,16 @@ test('every section is a named region and sign-out shows without expanding anyth
   await page.goto('/settings');
   await expect(page.locator('.settings-toggle[aria-expanded=true]')).toHaveCount(0);
   for (const name of ['Your profile', 'Appearance', 'Time zone', 'Organization', 'Teams', 'Club links', 'Calendar', 'Connected agents', 'Advanced']) {
-    await expect(page.getByRole('region', { name: new RegExp('^' + name) })).toBeVisible();
+    // Named by the title alone: the summary and any badge stay out of the region's name.
+    await expect(page.getByRole('region', { name, exact: true })).toBeVisible();
   }
   for (const section of await page.locator('section.settings-section').all()) {
     const labelledBy = await section.getAttribute('aria-labelledby');
     expect(labelledBy).toBeTruthy();
-    await expect(section.locator(`h2#${labelledBy}`)).toHaveCount(1);
+    await expect(section.locator(`h2 #${labelledBy}`)).toHaveCount(1);
   }
+  // A summary that failed to load is flagged like the other sections.
+  await expect(page.locator('#calendar .badge--attention')).toHaveText('Calendar settings unavailable');
   const signOut = page.locator('[data-sign-out]');
   await expect(signOut).toBeVisible();
   await expect(signOut).toHaveText('Sign out');
@@ -231,9 +235,48 @@ test('during organization setup the owner keeps Advanced open and is not sent aw
   await page.waitForTimeout(500);
   await expect(page).toHaveURL(/\/settings\/?#advanced$/);
   await expect(page.locator('#install-steps')).toBeVisible();
-  // Anywhere else on Settings the owner goes back to the wizard.
+  // Any other Settings address shows the same pinned Advanced; other pages go back to the wizard.
   await page.goto('about:blank');
   await page.goto('/settings#teams');
+  await expect(page.locator('#install-steps')).toBeVisible();
+  await expect(page.locator('#teams')).toHaveCount(0);
+  await page.goto('/officers');
   await expect(page).toHaveURL(/\/org-setup/);
+});
+
+for (const query of ['drive=connected', 'orgGoogle=connected']) {
+  test(`during organization setup the owner stays on Settings after the ${query.split('=')[0]} sign-in returns`, async ({ page }) => {
+    const requests = await mockSettings(page, 'owner', true);
+    await page.goto('/settings?' + query);
+    await expect(page.locator('#install-steps')).toBeVisible();
+    // The panel drops the query, leaving plain /settings.
+    await expect(page).toHaveURL(/\/settings\/?(#[\w-]*)?$/);
+    expect(new URL(page.url()).search).toBe('');
+    const meCalls = () => requests.filter((path) => path === '/api/me').length;
+    const before = meCalls();
+    await page.evaluate(() => window.dispatchEvent(new Event('cseed-permissions')));
+    await expect.poll(meCalls).toBeGreaterThan(before);
+    await page.waitForTimeout(500);
+    await expect(page).toHaveURL(/\/settings/);
+    await expect(page.locator('#install-steps')).toBeVisible();
+  });
+}
+
+test('the unfinished-setup notice is for the owner only', async ({ page }) => {
+  await mockSettings(page, 'manager', true);
+  await page.goto('/settings#install-steps');
+  await expect(page.locator('#install-steps')).toBeVisible();
+  await expect(page.locator('[data-org-setup-unfinished]')).toHaveCount(0);
+});
+
+test('sections nested in Advanced use h3 under its h2', async ({ page }) => {
+  await mockSettings(page, 'owner');
+  await page.goto('/settings#install-steps');
+  await expect(page.locator('#install-steps')).toBeVisible();
+  for (const id of ['backups', 'connections', 'managed-on-server', 'drive', 'install-steps']) {
+    await expect(page.locator(`h3#${id}`)).toHaveCount(1);
+  }
+  // Dialogs (drawers) start their own outline; nothing else in Advanced is an h2.
+  expect(await page.locator('#advanced-panel h2').evaluateAll((hs) => hs.filter((h) => !h.closest('dialog')).length)).toBe(0);
 });
 
