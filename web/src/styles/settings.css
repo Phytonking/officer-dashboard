@@ -54,3 +54,5 @@
   .settings-content .profile { flex-wrap: wrap; }
 }
 
+.settings-toggle--pinned { cursor: default; }
+.settings-toggle--pinned::after { content: none; }

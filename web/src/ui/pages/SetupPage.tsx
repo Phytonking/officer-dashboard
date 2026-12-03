@@ -11,7 +11,12 @@ import { DrivePanel } from '../views/DrivePanel';
 import { BackupScheduleForm } from '../views/BackupScheduleForm';
 import { OrgGooglePanel } from '../views/OrgGooglePanel';
 
-export function AdvancedSettings({ me, children }: { me: CurrentUser; children?: ComponentChildren }) {
+const driveWord = { connected: 'Drive connected', configured: 'Drive configured', missing: 'Drive not connected', error: 'Drive needs attention' } as const;
+const d1Word = { hourly: 'hourly', '6h': 'every 6 hours', daily: 'daily' } as const;
+const driveCopyWord = { off: 'Drive copies off', weekly: 'Drive copies weekly', monthly: 'Drive copies monthly' } as const;
+
+/** Settings › Advanced. `pinned`: kept open, for the owner during organization setup (SettingsPage). */
+export function AdvancedSettings({ me, pinned, children }: { me: CurrentUser; pinned?: boolean; children?: ComponentChildren }) {
   const manager = can(me, 'manage_connections');
   const status = useApi('setupStatus', {}, null, manager);
   const backups = useApi('backupSettingsGet', {}, null, manager);
@@ -19,8 +24,12 @@ export function AdvancedSettings({ me, children }: { me: CurrentUser; children?:
   const todo = status.data?.steps.filter((step) => step.state === 'todo').length;
   const problem = status.data?.integrations.find((item) => item.state === 'error');
   const attention = status.status === 'error' ? 'Install status unavailable' : problem ? problem.label + ' needs attention' : todo ? `${todo} install ${todo === 1 ? 'step' : 'steps'} to do` : undefined;
-  const summary = [drive && 'Drive ' + drive.state, backups.data && 'D1 backups ' + (backups.data.d1Schedule === '6h' ? 'every 6 hours' : backups.data.d1Schedule)].filter(Boolean).join(' · ');
-  return <SettingsSection id="advanced" title="Advanced" summary={manager ? summary || 'Connections and install checks' : 'Dashboard tour and welcome intro'} attention={attention ?? (backups.status === 'error' ? 'Backup schedule unavailable' : undefined)}>
+  const summary = [
+    drive && driveWord[drive.state],
+    backups.data && 'D1 backups ' + d1Word[backups.data.d1Schedule],
+    backups.data && driveCopyWord[backups.data.driveSchedule],
+  ].filter(Boolean).join(' · ');
+  return <SettingsSection id="advanced" title="Advanced" pinned={pinned} summary={manager ? summary || 'Connections and install checks' : 'Dashboard tour and welcome intro'} attention={attention ?? (backups.status === 'error' ? 'Backup schedule unavailable' : undefined)}>
     {me.orgSetupRequired && <p class="notice notice--info" role="status" data-org-setup-unfinished>
       Organization setup is unfinished. <a href="/org-setup">Return to organization setup</a>
     </p>}
@@ -86,7 +95,8 @@ function SetupChecklist({ me, status, backups }: { me: CurrentUser; status: Retu
     <Section title="Backup schedule" id="backups">
       {backups.status === 'loading' ? <Loading rows={2} label="Loading backup schedule" /> :
         backups.status === 'error' ? <ErrorState error={backups.error} onRetry={backups.reload} /> :
-        <BackupScheduleForm saved={backups.data} onSaved={backups.set} />}
+        <BackupScheduleForm saved={backups.data} onSaved={backups.set}
+          driveConnected={status.status === 'ready' ? status.data.integrations.some((item) => item.key === 'drive' && (item.state === 'connected' || item.state === 'configured')) : undefined} />}
       <p class="field-hint">{status.data?.steps.find(step => step.key === 'backups')?.detail ??
         (status.status === 'loading' ? 'Checking the last backup…' : 'Last successful backup time unavailable.')}</p>
     </Section>

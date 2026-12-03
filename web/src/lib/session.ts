@@ -31,7 +31,7 @@ const ONBOARDING = '/onboarding';
 const here = () => location.pathname.replace(/\/+$/, '') || '/';
 /**
  * Where a signed-in user must be instead of this page, or null. The owner of a new install
- * sets the organization up first (the owner may also open the Setup page meanwhile, so an
+ * sets the organization up first (the owner may also open Settings › Advanced meanwhile, so an
  * unfinished setup never cuts them off from it); then anyone with the intro and intake ahead goes to
  * onboarding. Onboarding leaves /org-setup alone: its last step (inviting officers) shows
  * after setup is finished, before the owner's own onboarding.
@@ -39,7 +39,8 @@ const here = () => location.pathname.replace(/\/+$/, '') || '/';
 function setupRedirect({ user, onboarding, orgSetupRequired }: { user: ApiUser; onboarding: unknown; orgSetupRequired: boolean }): string | null {
   const path = here();
   if (orgSetupRequired && user.isOwner) {
-    // The owner can still open the Setup page (Google accounts, install steps): it links back.
+    // The owner can still open Settings › Advanced (Google accounts, install steps): it links back.
+    // SettingsPage shows only that section then, pinned open, so the fragment stays put.
     if (path === ORG_SETUP || path === SETUP || (path === '/settings' && settingsSection(settingsTarget()) === 'advanced')) return null;
     return ORG_SETUP;
   }
