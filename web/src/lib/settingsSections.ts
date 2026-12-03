@@ -11,7 +11,6 @@ export function settingsTarget() {
 
 export function settingsSection(target: string) {
   if (setupSections.has(target) || target.startsWith('step-') || target.startsWith('connection-') || target === 'integrations') return 'advanced';
-  if (target === 'session') return 'profile';
   if (target === 'dashboard') return 'advanced';
   if (target === 'club-location') return 'organization';
   return target;
