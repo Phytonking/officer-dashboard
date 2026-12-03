@@ -721,7 +721,7 @@ account yet:** only the Go tests and the simulated Cloudflare API have run it.
   with Access credentials but no bearer (PR 9).
 - [ ] `scripts/setup verify` reads the real `docker compose ps --format json`
   output of your Compose version (PR 9).
-- [ ] The setup page (`/setup`) shows the install steps, and "Backups" turns to
+- [ ] Settings → Advanced → Install steps lists each step, and "Backups" turns to
   "looks done" after the first hourly backup (PR 9).
 - [ ] Run `verify` with Bot Fight Mode **on** and Access missing on a test hostname:
   "the site without signing in" must say a Cloudflare challenge, not Access
@@ -738,7 +738,7 @@ account yet:** only the Go tests and the simulated Cloudflare API have run it.
 - [ ] With the test install's `BACKUP_SINK_URL` pointed by mistake at the real
   Worker, run verify: its first step must be to check `BACKUP_SINK_URL`, and it must
   not lead you to replace the real Worker's secret (review of #134, F-3).
-- [ ] Setup page before the kit has run: "Backups" names `scripts/setup kit`. After
+- [ ] Settings → Advanced → Install steps before the kit has run: "Backups" names `scripts/setup kit`. After
   the first backup it reads "looks done"; after the backup service is stopped for
   over 3 hours it reads "to do" (review of #134, F-6).
 - [ ] Roll back to the previous image with `.backup-status.json` in the volume: the
