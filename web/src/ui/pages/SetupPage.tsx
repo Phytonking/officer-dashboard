@@ -8,6 +8,7 @@ import { ErrorState, errorMessage, Loading } from '../components/states';
 import { SignInListSetup } from '../views/AccessSyncPanel';
 import { AdvancedGroup, CloudflareConnectors, type Connections, DiscordConnectors, GoogleConnectors, InstallStepsTable } from '../views/AdvancedConnectors';
 import { advancedAttention, announceAttention, type Attention, groupCount, needWords } from '../../lib/advancedAttention';
+import { attentionWho } from '../../lib/attentionCache';
 import { CountBadge } from '../components/CountBadge';
 import { useEffect } from 'preact/hooks';
 import { DrivePanel } from '../views/DrivePanel';
@@ -31,10 +32,12 @@ export function AdvancedSettings({ me, pinned, children }: { me: CurrentUser; pi
   const approver = can(me, 'approve_sign_in_changes');
   const sync = useApi('accessSyncStatus', {}, null, approver);
   const drive = status.data?.integrations.find((item) => item.key === 'drive');
-  const attention = advancedAttention(status.data, sync.data);
+  // Without Manage connections the Cloudflare connectors table isn't shown, so the sync's items link to the sign-in list.
+  const attention = advancedAttention(status.data, sync.data, manager ? '#cloudflare-access-sync' : '#sign-in-list');
   const red = attention.items.length;
   const known = manager ? status.status === 'ready' : sync.status === 'ready';
-  useEffect(() => { if (known) announceAttention(red); }, [red, known]);
+  const who = attentionWho(me.id, manager, approver);
+  useEffect(() => { if (known) announceAttention(red, who); }, [red, known, who]);
   const unavailable = status.status === 'error' ? 'Install status unavailable' : backups.status === 'error' ? 'Backup schedule unavailable' : undefined;
   const summary = [
     drive && driveWord[drive.state],

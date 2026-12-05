@@ -18,6 +18,7 @@ import type { ApiError, ENDPOINTS as Contract, EndpointName } from '../contracts
 import ENDPOINTS from '../endpoints.generated';
 import { href } from '../routes';
 import { takeEarly } from '../early';
+import { forgetAttention } from '../attentionCache';
 
 type Spec<N extends EndpointName> = (typeof Contract)[N];
 
@@ -219,6 +220,8 @@ export async function api<N extends EndpointName>(name: N, opts: CallOptions<N> 
     if (err.code === 'onboarding_required' && typeof location !== 'undefined' && location.pathname !== '/onboarding') location.replace('/onboarding');
     throw err;
   }
+  // A save may have fixed (or broken) something Settings › Advanced counts: the nav count is read afresh.
+  if (spec.method !== 'GET') forgetAttention();
   if (res.status === 204) { const result = await validate(name, spec.method, { ok: true }); saved(); return result; }
   const ct = res.headers.get('content-type') ?? '';
   if (!ct.includes('json')) throw new ApiCallError(res.status, 'internal', `Unexpected ${ct || 'empty'} response from ${spec.path}`);

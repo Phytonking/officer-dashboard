@@ -186,7 +186,7 @@ const NAVSCRIPT = `(function () {
               <a class="nav-link" href="/settings" aria-current={page === 'settings' ? 'page' : undefined} title="Settings" data-nav="settings">
                 <Icon name="settings" />
                 <span class="nav-label">Settings</span>
-                <SettingsAttention client:idle />
+                <SettingsAttention client:idle settingsPage={page === 'settings'} />
               </a>
               <UserChip client:load />
             </div>

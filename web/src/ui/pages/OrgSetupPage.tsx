@@ -566,7 +566,7 @@ export default function OrgSetupPage() {
             <p class="onb-sec-note">No teams yet. At least one is required.</p>
           )}
         </StepSection>
-        <StepSection title="Connections" action={editAction(2, 'connections') ?? (user.isOwner ? settingsLink('/settings#connections', 'Change in Advanced settings') : null)} data-org-summary="connections">
+        <StepSection title="Connections" action={editAction(2, 'connections') ?? (user.isOwner ? settingsLink('/settings#advanced', 'Change in Advanced settings') : null)} data-org-summary="connections">
           {user.isOwner ? <ConnectionsSummary /> : <p class="onb-sec-note">Managed by the owner of this dashboard.</p>}
         </StepSection>
         {user.isOwner ? (

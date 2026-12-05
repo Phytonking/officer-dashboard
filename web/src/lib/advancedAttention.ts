@@ -1,5 +1,6 @@
 import type { AccessSyncStatus, SetupStatus } from './contracts';
 import { fmtDate } from './format';
+import { rememberAttention } from './attentionCache';
 
 /**
  * What in Settings › Advanced needs attention, worked out once and shown four ways: the red
@@ -28,7 +29,12 @@ const RED_STEPS = new Set(['backups', 'access-sync']);
 const syncWord = (sync: AccessSyncStatus | null) =>
   !sync?.configured ? null : sync.paused ? 'Paused' : sync.held ? 'Waiting for approval' : sync.configured && !sync.started ? 'Waiting for approval' : sync.failing ? 'Failing' : null;
 
-export function advancedAttention(status: SetupStatus | null | undefined, sync: AccessSyncStatus | null | undefined = null): Attention {
+/**
+ * `syncHref`: where the sign-in sync's items link. The Access sign-in sync row is in the
+ * Cloudflare connectors table, which only Manage connections sees; without it (Approve sign-in
+ * changes alone) the sign-in list is the place.
+ */
+export function advancedAttention(status: SetupStatus | null | undefined, sync: AccessSyncStatus | null | undefined = null, syncHref = '#cloudflare-access-sync'): Attention {
   const items: AttentionItem[] = [];
   // Without the install status (Approve sign-in changes but not Manage connections) only the sync counts.
   for (const i of status?.integrations ?? []) {
@@ -47,10 +53,10 @@ export function advancedAttention(status: SetupStatus | null | undefined, sync: 
   const reason = syncWord(sync ?? null);
   const syncTodo = status?.steps.find((s) => s.key === 'access-sync' && s.state === 'todo');
   if (reason || (syncTodo && !tokenSoon)) {
-    items.push({ key: 'access-sync', group: 'cloudflare-connectors', label: 'Access sign-in sync', text: reason ? `${reason}. ${syncTodo?.detail ?? ''}`.trim() : syncTodo!.detail, href: '#cloudflare-access-sync' });
+    items.push({ key: 'access-sync', group: 'cloudflare-connectors', label: 'Access sign-in sync', text: reason ? `${reason}. ${syncTodo?.detail ?? ''}`.trim() : syncTodo!.detail, href: syncHref });
   }
   if (tokenSoon) {
-    items.push({ key: 'access-sync-token', group: 'cloudflare-connectors', label: 'Sign-in sync token', text: `Expires ${fmtDate(token!.expiresOn)}. Replace it on the server before then.`, href: '#cloudflare-access-sync' });
+    items.push({ key: 'access-sync-token', group: 'cloudflare-connectors', label: 'Sign-in sync token', text: `Expires ${fmtDate(token!.expiresOn)}. Replace it on the server before then.`, href: syncHref });
   }
   // Grey: every install step its row shows as "To do", including the sign-in sync while it isn't configured.
   const syncStep = status?.steps.find((s) => s.key === 'access-sync');
@@ -61,8 +67,15 @@ export function advancedAttention(status: SetupStatus | null | undefined, sync: 
 
 export const groupCount = (a: Attention, group: AttentionGroup) => a.items.filter((i) => i.group === group).length;
 
-/** Advanced tells the Settings nav item its count as soon as it knows it, so the two never disagree for long. */
+/**
+ * Advanced tells the Settings nav item its count as soon as it knows it, so the two never
+ * disagree for long, and keeps it for the nav item on the next pages (lib/attentionCache.ts).
+ * `who` is attentionWho() for the signed-in user.
+ */
 export const ATTENTION_EVENT = 'cseed:advanced-attention';
-export const announceAttention = (count: number) => window.dispatchEvent(new CustomEvent(ATTENTION_EVENT, { detail: count }));
+export const announceAttention = (count: number, who: string) => {
+  rememberAttention(who, count);
+  window.dispatchEvent(new CustomEvent(ATTENTION_EVENT, { detail: count }));
+};
 
 export const needWords = (n: number) => `${n} ${n === 1 ? 'needs' : 'need'} attention`;

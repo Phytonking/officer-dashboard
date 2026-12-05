@@ -386,3 +386,71 @@ test('every red row status has its item in the attention list, and every item ha
   await expect(page.locator('#step-backups [role=status]')).toHaveText('Needs attention');
   await expect(page.locator('#step-backups [role=status]')).toHaveClass(/badge--negative/);
 });
+
+const approverOnly = {
+  user: { id: 'test', name: 'Sample officer', role: 'officer', isOwner: false, avatarUrl: null, discordId: '100000000000000001', title: null },
+  permissions: ['approve_sign_in_changes'], onboarding: null, orgSetupRequired: false,
+};
+
+test('without Manage connections, the sync’s attention items link to the sign-in list, which is there', async ({ page }) => {
+  const soon = new Date(Date.now() + 10 * 86400_000).toISOString();
+  await mockAdvanced(page, 'manager', { overrides: {
+    '/api/me': approverOnly,
+    '/api/admin/access-sync': syncOn({ paused: true, pausedReason: 'owner', token: { status: 'active', expiresOn: soon, expiringSoon: true, error: null } }),
+  } });
+  await page.goto('/settings#advanced');
+  const list = page.locator('[data-needs-attention]');
+  await expect(list.locator('li')).toHaveCount(2);
+  for (const name of ['Access sign-in sync', 'Sign-in sync token']) await expect(list.getByRole('link', { name })).toHaveAttribute('href', '#sign-in-list');
+  // The Cloudflare connectors table, with its Access sign-in sync row, is for Manage connections.
+  await expect(page.locator('#cloudflare-access-sync')).toHaveCount(0);
+  await list.getByRole('link', { name: 'Access sign-in sync' }).click();
+  await expect(page).toHaveURL(/#sign-in-list$/);
+  await expect(page.locator('h4#sign-in-list')).toBeInViewport();
+});
+
+/** Install status with Google Drive broken: one red item. */
+const DRIVE_BROKEN = { integrations: INTEGRATIONS.map((i) => (i.key === 'drive' ? { ...i, state: 'error', detail: 'Google Drive access expired or was revoked.' } : i)), steps: STEPS };
+const KEPT = 'cseed:advanced-attention';
+
+test('the nav count is read once and kept, Settings reads the status once, and the nav follows Advanced', async ({ page }) => {
+  const requests = await mockAdvanced(page, 'owner', { overrides: { ...OFFICERS, '/api/setup/status': DRIVE_BROKEN } });
+  const reads = (path: string) => requests.filter((p) => p === path).length;
+  const navBadge = page.locator('[data-nav="settings"] [data-count-badge="alert"]');
+  await page.goto('/officers');
+  await expect(navBadge.locator('[aria-hidden]')).toHaveText('1');
+  expect(reads('/api/setup/status')).toBe(1);
+  // The next page uses the kept count: no install status read (it checks Google Drive live).
+  await page.goto('/officers?again=1');
+  await expect(page.locator('[data-officers]')).toBeVisible();
+  await expect(navBadge.locator('[aria-hidden]')).toHaveText('1');
+  await expect.poll(() => page.evaluate((k) => sessionStorage.getItem(k), KEPT)).not.toBeNull();
+  expect(reads('/api/setup/status')).toBe(1);
+  // Drive gets fixed. On Settings only Advanced reads the two statuses, and the nav takes its count.
+  const later = await mockAdvanced(page, 'owner', { overrides: OFFICERS });
+  const since = (path: string) => later.filter((p) => p === path).length;
+  await page.goto('/settings#advanced');
+  await expect(page.locator('#install-steps')).toBeVisible();
+  await expect(navBadge).toHaveCount(0);
+  await page.waitForTimeout(1000);
+  expect(since('/api/setup/status')).toBe(1);
+  expect(since('/api/admin/access-sync')).toBe(1);
+  // The next page keeps the fresher count, still without reading.
+  await page.goto('/officers?fixed=1');
+  await expect(page.locator('[data-officers]')).toBeVisible();
+  await page.waitForTimeout(1000);
+  await expect(navBadge).toHaveCount(0);
+  expect(since('/api/setup/status')).toBe(1);
+});
+
+test('a save forgets the kept nav count, so the next page reads it afresh', async ({ page }) => {
+  await mockAdvanced(page, 'owner');
+  await page.route('**/api/settings/backups', (r) => r.fulfill({ json: { d1Schedule: r.request().method() === 'PUT' ? 'hourly' : 'daily', d1UtcHour: 17, driveSchedule: 'monthly' } }));
+  await page.goto('/settings#backups');
+  const kept = () => page.evaluate((k) => sessionStorage.getItem(k), KEPT);
+  await expect.poll(kept).not.toBeNull();
+  await page.getByLabel('Cloudflare D1 backups').selectOption('hourly');
+  await page.getByRole('button', { name: 'Save backup schedule' }).click();
+  await expect(page.getByRole('button', { name: 'Save backup schedule' })).toBeDisabled();
+  await expect.poll(kept).toBeNull();
+});
