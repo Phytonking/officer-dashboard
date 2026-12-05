@@ -853,7 +853,7 @@ GET `/api/officers/:id/activity` (V0.10 person drawer) returns `stats` (`eventsH
   under another client than the one now in effect is refused with `?google=failed`.
   `google.needsReconnect` is true when the stored grant was issued by a client the
   dashboard no longer uses. Tokens are sealed with the token sealing key, so replacing the
-  client secret in Setup → Connections keeps them; on an install without that key they are sealed
+  client secret in **Settings** → **Advanced** → **Connections** keeps them; on an install without that key they are sealed
   with the client secret, which the dashboard then refuses to change.
 - Without configuration, `ics.configured`/`google.configured` are false and the UI shows
   "not configured"; choosing google then is 409.
@@ -1056,7 +1056,7 @@ OrgCalendar*, OrgEvent*, Program* and OrgGoogleStatus in both contract files.
   /api/settings/org-google/status, navigation GET /api/settings/org-google/connect, OAuth
   callback /auth/org-google/callback, DELETE /api/settings/org-google. These recheck the
   permission from the DB; callback and disconnect recheck inside the write transaction.
-  Others receive 403. The sign-ins are managed on `/setup`.
+  Others receive 403. The sign-ins are managed in **Settings** → **Advanced** (`/settings#advanced`).
 - `manage_connections`, in the browser (Drive file storage, [Integrations](integrations.md#files-in-a-google-shared-drive)):
   GET /api/settings/drive/status (`DriveStatus`: account email, root folder, reachable,
   `canWrite`, usage with `measuredAt`; never tokens; usage comes from the daily check or the
@@ -1217,3 +1217,7 @@ token 401, and an agent acting for an owner 403. None is an MCP tool.
 No route returns a saved secret, and request bodies are not logged or audited. Changes are
 audited as `connection.updated` and `connection.cleared` with the connection name, the
 actor, the source and the non-secret values.
+
+- `GET /api/settings/discord-messages` lists Discord message settings for browser sessions with Manage connections.
+- `PUT /api/settings/discord-messages` updates the supplied `{messages: {<id>: boolean}}` entries and audits each change. Locked messages stay on.
+- `POST /api/settings/discord-messages/{id}/test` sends a labeled sample for a dashboard channel message and returns `{ok, message}`.
