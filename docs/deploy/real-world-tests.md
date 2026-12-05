@@ -475,7 +475,7 @@ keep it paused until each step passes):
 - [ ] Revoke the token in Cloudflare: an alert, and recovery after replacing the file.
 - [ ] Point the settings at the Officers group by mistake on a test copy: it must
   refuse to start.
-- [ ] The setup page's "Access sync" step and `scripts/setup verify` show the same
+- [ ] The "Access sync" step in Settings → Advanced and `scripts/setup verify` show the same
   state as the Officers page's Cloudflare access card: off, waiting for an owner,
   running, paused or held (#134).
 - [ ] Cloudflare accepts the group written back with every field it returned
@@ -600,6 +600,10 @@ hand-typed Officers group throughout.
   the hostname, `scripts/setup verify` still passes (agent paths, service token),
   the container stays healthy, and a request that does not come through Cloudflare
   gets 401. This was off on the one real install until now.
+- [ ] Report mode on a live install: with `CLOUDFLARE_ACCESS_MODE=report`, a request that
+  does not come through Cloudflare still loads (with a session) and logs
+  `Cloudflare Access assertion refused ... mode=report`; a day of normal use logs no
+  refusal from real browser, agent and service traffic before switching to `enforce`.
 - [ ] The audience tags setup reads from the applications list (`aud`) are the ones in
   the assertion Cloudflare sends.
 - [ ] After the sync is started, how the placeholder shows on the Officers page
@@ -721,7 +725,7 @@ account yet:** only the Go tests and the simulated Cloudflare API have run it.
   with Access credentials but no bearer (PR 9).
 - [ ] `scripts/setup verify` reads the real `docker compose ps --format json`
   output of your Compose version (PR 9).
-- [ ] The setup page (`/setup`) shows the install steps, and "Backups" turns to
+- [ ] Settings → Advanced → Install steps lists each step, and "Backups" turns to
   "looks done" after the first hourly backup (PR 9).
 - [ ] Run `verify` with Bot Fight Mode **on** and Access missing on a test hostname:
   "the site without signing in" must say a Cloudflare challenge, not Access
@@ -738,12 +742,12 @@ account yet:** only the Go tests and the simulated Cloudflare API have run it.
 - [ ] With the test install's `BACKUP_SINK_URL` pointed by mistake at the real
   Worker, run verify: its first step must be to check `BACKUP_SINK_URL`, and it must
   not lead you to replace the real Worker's secret (review of #134, F-3).
-- [ ] Setup page before the kit has run: "Backups" names `scripts/setup kit`. After
+- [ ] Settings → Advanced → Install steps before the kit has run: "Backups" names `scripts/setup kit`. After
   the first backup it reads "looks done"; after the backup service is stopped for
   over 3 hours it reads "to do" (review of #134, F-6).
 - [ ] Roll back to the previous image with `.backup-status.json` in the volume: the
   dashboard and the backup service start normally (review of #134).
-- [ ] Open the setup page as an officer without **Manage connections**: it is refused. Load it
+- [ ] Open Settings → Advanced as an officer without **Manage connections**: no install checks show. Load it
   with the browser's network panel open: no request to Cloudflare or Discord
   (review of #134).
 - [ ] On the real install (live officers, no Access yet): list every officer in

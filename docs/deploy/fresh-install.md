@@ -519,7 +519,7 @@ line for each under two headings:
 
 | Heading in the output | Settings | Written when |
 | --- | --- | --- |
-| **Access verification in dashboard.env** | `CLOUDFLARE_ACCESS_TEAM_DOMAIN`, `CLOUDFLARE_ACCESS_AUD`, `CLOUDFLARE_ACCESS_SERVICE_AUD` | The Officer Dashboard application and its services application exist. The dashboard then checks that each request really came through Cloudflare Access, and learns which email the person signed in with |
+| **Access verification in dashboard.env** | `CLOUDFLARE_ACCESS_TEAM_DOMAIN`, `CLOUDFLARE_ACCESS_AUD`, `CLOUDFLARE_ACCESS_SERVICE_AUD`, and `CLOUDFLARE_ACCESS_MODE=report` | The Officer Dashboard application and its services application exist. The dashboard then checks that each request really came through Cloudflare Access, and learns which email the person signed in with. It starts in report mode: refusals are logged, not enforced, until you [switch to enforce](updating.md#re-enable-access-verification) |
 | **Sign-in email sync** | `CLOUDFLARE_ACCESS_SYNC_TOKEN_FILE`, `CLOUDFLARE_ACCESS_SYNC_GROUP_ID`, `CLOUDFLARE_ACCOUNT_ID` | The sign-in group exists, the allow policy includes it, and the second token is installed as `secrets/app/cloudflare-access-sync-token` (owner `10001:10001`, mode `0400`) |
 
 Each set is written whole or not at all, and a setting that already has a value is
@@ -612,7 +612,7 @@ an error. The paragraph only says that backups begin when the stack starts in st
 | The backup client ID and client secret | Get a restore past Cloudflare Access on the backup hostname |
 | The backup address (`https://backups.<your domain>`) | Where the backups are fetched from |
 | The token sealing key (`secrets/app/token-sealing-key`) | Opens the Google sign-ins stored in the database. Without it, a restored database keeps them only until each is connected again |
-| The keys saved in the dashboard (`secrets/app-managed`) | Keys an owner pasted in **Setup** → **Connections**. They are files on the host, so no backup holds them: bring them with `scripts/setup export` and `import`, or paste them again |
+| The keys saved in the dashboard (`secrets/app-managed`) | Keys an owner pasted in **Settings** → **Advanced** → **Connections**. They are files on the host, so no backup holds them: bring them with `scripts/setup export` and `import`, or paste them again |
 
 The first four bring back the data. The dashboard itself is reinstalled with this guide.
 
@@ -720,13 +720,13 @@ you passed Cloudflare with as your own school email, which is your sign-in email
 not type it. (An admin can later switch anyone but themself to their personal email with
 **Use personal email for sign-in**.) When step D
 wrote the sign-in sync's settings, the sync starts as a preview and adds nobody: the
-**Review** step and the **Setup** page say that it is waiting, show who it would add,
+**Review** step and **Settings** → **Advanced** say that it is waiting, show who it would add,
 and have the button to start it. Only an owner, or an officer with **Approve sign-in changes**, can. Until you start it, an invitation
 still saves, and the page says the invited person will not get a sign-in code yet.
 
 Then you fill in your own profile. Until you finish step 3, nobody can be invited or
 added. Everything you entered can be changed later in **Settings**, by owners and
-officers with **Organization settings**. The **Setup** page (`/setup`) shows the install checklist again at any
+officers with **Organization settings**. **Settings** → **Advanced** (`/settings#advanced`) shows the install checklist again at any
 time, with the command for each step that does not look done.
 
 *If the link expired or you closed the page,* run the command again for a new link.
@@ -742,18 +742,28 @@ needs no Cloudflare token.
 <install-dir>/scripts/setup verify
 ```
 
-*You should see* a list of checks marked `ok`, ending with:
+*You should see* a list of checks marked `ok`, and one marked `pending`:
+**Access verification mode**, `report mode: switch to enforce after 24h with zero
+refusals`. Setup turned Cloudflare Access verification on in report mode, which checks
+every request but refuses none yet. The run ends with:
 
 ```text
-The install works as the documentation describes.
+No problem found; the pending items above are steps still to take.
 ```
 
-**The install passes when every line is `ok`, or when the only line that is not is
-the one described next.** Anything else under **Needs your attention** is a real
-finding: it says what was found, what was expected and what to do. (For scripts: it
-exits 0 when every check is ok, 1 on a problem, 3 when something could not be checked.)
+**The install passes when every line is `ok` or `pending`, or when the only line that
+is not is the one described next.** Anything else under **Needs your attention** is a
+real finding: it says what was found, what was expected and what to do. Lines under
+**For information** need nothing now. (For scripts: it exits 0 when no check is a
+problem, including pending and for-information ones, 1 on a problem, 3 when something
+could not be checked.)
 
 - *A challenge on the agent paths,* if you left Bot Fight Mode on in step C.
+
+After a day of normal use, finish the pending step: [Re-enable Access
+verification](updating.md#re-enable-access-verification) from step 3, which lists any
+refusals and switches to enforce. Once it is done, verify ends with `The install works
+as the documentation describes.`
 
 A run repeated within a minute may report "could not check", because its test
 requests count against the dashboard's own rate limits. Run it again whenever
@@ -797,7 +807,7 @@ expires.
    ```
 4. **Do the [restore drill](upgrade-existing.md#monthly-restore-drill) once.** A backup
    you have never restored is a hope, not a backup.
-5. **Connect Google services** from the **Setup** page, if you use them
+5. **Connect Google services** from **Settings** → **Advanced**, if you use them
    ([step 7](#7-sign-in-and-connect-services)).
 6. If step D printed `missing` for the second token, the dashboard does not yet keep
    the officers' Cloudflare sign-in emails in step with its own officers list: create
@@ -1110,7 +1120,7 @@ ID matches `BOOTSTRAP_OWNER_DISCORD_ID`. That account becomes the initial owner
 only while no owner exists. For problems, see
 [ownership and recovery](../roles-and-permissions.md#dashboard-ownership-and-recovery).
 
-Open `/setup` as the owner to see integration status and connect Google services.
+Open **Settings** → **Advanced** as the owner to see integration status and connect Google services.
 Follow [Google Calendar setup](google-calendar.md) and
 [Google Shared Drive setup](../deployment.md#file-storage-the-google-shared-drive-person-only-setup)
 for invites, file uploads, and the independent Drive backup copy. Optional
