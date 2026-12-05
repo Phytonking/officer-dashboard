@@ -20,6 +20,11 @@ host, restore drills and moving machines, see
 3. The updater backs up, tests the new version, switches to it, and goes back by
    itself if the new version is unhealthy.
 
+**Updating to 0.19.0?** One step has to happen *before* the update:
+[choose the backup schedule](#1-before-updating-choose-the-backup-schedule), or an install
+that backs up every hour backs up once a day afterwards. With automatic updates on, do it
+before a maintainer approves 0.19.0.
+
 ## How updates work
 
 The host never follows the newest code by itself. It runs one exact image, written in
@@ -68,6 +73,8 @@ commit has no green push run: pick another.
 systemctl start officer-dashboard-update.service
 journalctl -u officer-dashboard-update.service -n 20 --no-pager
 ```
+
+Updating to 0.19.0, first do [its step 1](#1-before-updating-choose-the-backup-schedule).
 
 The command returns when the update is over. On a small database that is under a
 minute (12 seconds on the first real update); allow a few minutes on a large one. The
@@ -202,15 +209,20 @@ To keep hourly backups (or to pick another schedule), add the settings you want 
 `<install-dir>/server/deploy/backup.env` before you start the update, for example:
 
 ```sh
-echo 'BACKUP_D1_SCHEDULE=hourly' >> <install-dir>/server/deploy/backup.env
+printf '
+BACKUP_D1_SCHEDULE=hourly
+' >> <install-dir>/server/deploy/backup.env
 ```
 
 (run as root, like the rest of this page; it appends the line
-`BACKUP_D1_SCHEDULE=hourly` to the file).
+`BACKUP_D1_SCHEDULE=hourly` to the file, after a blank line in case the file does not
+end with one).
 
 The other choices are `6h` and `daily` for `BACKUP_D1_SCHEDULE`, the UTC hour of the
 daily backup in `BACKUP_D1_UTC_HOUR` (default `3`), and `off`, `weekly` or `monthly`
-for `BACKUP_DRIVE_SCHEDULE`. Nothing needs restarting: the update starts the backup
+for `BACKUP_DRIVE_SCHEDULE`. Write the values exactly so, in lower case: any other
+value (`1h`, `Hourly`) stops the 0.19.0 backup service, which then takes no backups;
+the check below prints the error instead of the schedule. Nothing needs restarting: the update starts the backup
 service afresh, and it reads `backup.env` then.
 
 *To see what was saved,* after the update:
@@ -229,11 +241,12 @@ saved schedule with `PUT /api/settings/backups` ([API](../api.md#backup-schedule
 once the dashboard's Settings page for backups ships, use that instead; it is the
 preferred route. Until then, sign in to the dashboard as someone with **Manage
 connections**, open the browser's developer console on a dashboard page, and run
-exactly this snippet (change only the two values):
+exactly this snippet (change only the three values; `d1UtcHour` is the UTC hour, 0 to
+23, of the `daily` backup):
 
 ```js
 fetch('/api/settings/backups', {method: 'PUT', headers: {'Content-Type': 'application/json'},
-  body: JSON.stringify({d1Schedule: 'hourly', driveSchedule: 'monthly'})}).then(r => r.json()).then(console.log)
+  body: JSON.stringify({d1Schedule: 'hourly', d1UtcHour: 3, driveSchedule: 'monthly'})}).then(r => r.json()).then(console.log)
 ```
 
 Pasting code into the developer console is normally a warning sign: a page or a person
@@ -322,6 +335,22 @@ pruned, to its newest 12 copies. `Backups/daily` keeps the up to 30 daily copies
 before 0.19.0 for good. They stay restorable (`drive-backup list --kind daily`,
 [Drive restore](../deployment.md#a-second-independent-copy-in-google-drive)); delete the
 folder by hand in Drive once you no longer want them.
+
+Daily copies still waiting in the outbox when you update (Drive was disconnected or
+failing) are never uploaded after it, and no alert names them. To see whether there
+are any, after the update:
+
+```sh
+cd <install-dir>/server/deploy
+docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml   exec -T backup ls /data/drive-outbox
+```
+
+Files named `dashboard-<YYYY-MM-DD>.db.gz.age` and `.json` are such copies. The same
+backups are in Cloudflare D1, so delete them:
+
+```sh
+docker compose --env-file .env --env-file prod-image.env -f compose.cloudflare.yml   exec -T backup sh -c 'rm -f /data/drive-outbox/dashboard-????-??-??.*'
+```
 
 ### 5. Check
 
@@ -416,7 +445,7 @@ migration step; items 2 and 3 still apply.
    secrets/backup/discord-webhook-url" in the plan. It is there only when that file
    exists; without it the Worker sends no alerts.
 3. **Check, then tidy up:** `<install-dir>/scripts/setup verify` reports the Worker at
-   revision 5. Delete the setup token in Cloudflare and `rm -r <values-dir>`.
+   revision 3 (revision 5 if you deployed it as in 0.19.0 step 2). Delete the setup token in Cloudflare and `rm -r <values-dir>`.
 
 ## One-time step after updating to 0.17.0: host folders for saved keys
 

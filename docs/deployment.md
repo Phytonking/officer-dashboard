@@ -82,7 +82,8 @@ alert and stop; they do not fall back to plaintext or another paid service.
 
 Retention (backup Worker revision 5, [details](configuration.md#retention-in-the-backup-worker))
 is 30 daily + 12 monthly recovery points + 4 weekly membership exports: at most 46
-copies with the default `daily` schedule. The `hourly` and `6h` schedules add up to 48
+copies with the default `daily` schedule, plus the updater's pre-update snapshots and
+hand-run backups of the last two days or so, which are stored as hourly. The `hourly` and `6h` schedules add up to 48
 hourly snapshots (94 copies), and their daily promotion reclassifies one hourly
 snapshot rather than copying its BLOBs. Conservative
 reserved storage per copy is `2 * (ceil(size/4096)*4096 + chunks*8192 + 16384)`:

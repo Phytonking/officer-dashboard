@@ -172,7 +172,8 @@ From revision 3 the backup Worker sends its own Discord alerts, when it holds th
 - **A request reaches the Worker with a missing or wrong bearer:** at most one alert
   per five minutes, with a count of such requests.
 - **A prune deletes more than three snapshots:** ordinary pruning moves the hourly,
-  daily and monthly windows on by at most one each. More means a bulk deletion, or a growing database pushing old copies out
+  daily, monthly and membership-export windows on by at most one each, and rarely all
+  four at once (which alerts). More means a bulk deletion, or a growing database pushing old copies out
   of the storage budget.
 
 Each alert gives the time and the caller's country and network number (ASN), never a
