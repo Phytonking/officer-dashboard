@@ -93,8 +93,12 @@ func NewAccessVerifier(domain, audience, serviceAudience string) (*AccessVerifie
 // NewAccessVerifierMode is NewAccessVerifier under CLOUDFLARE_ACCESS_MODE. Off gives no
 // verifier whatever the three settings say, and checks none of them, so settings written
 // back by `scripts/setup apply` cannot turn verification on. Report gives a verifier that
-// logs refusals but never refuses (withAccess). Enforce is NewAccessVerifier.
+// logs refusals but never refuses (withAccess). Enforce, or an empty mode, is
+// NewAccessVerifier.
 func NewAccessVerifierMode(mode cloudflare.AccessMode, domain, audience, serviceAudience string) (*AccessVerifier, error) {
+	if mode == "" {
+		mode = cloudflare.AccessEnforce // unset means enforce, as in cloudflare.ParseAccessMode
+	}
 	switch mode {
 	case cloudflare.AccessOff:
 		return nil, nil

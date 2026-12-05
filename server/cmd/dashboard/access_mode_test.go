@@ -23,6 +23,29 @@ func TestServeRefusesAnUnknownAccessMode(t *testing.T) {
 	}
 }
 
+// Only serve refuses an unknown CLOUDFLARE_ACCESS_MODE: the subcommands that never check
+// Access (migrate here; backups, restores and the sign-in sync alike) still run, so a typo
+// in the mode cannot stop a recovery. buildServer refuses it too.
+func TestOnlyServeRefusesAnUnknownAccessMode(t *testing.T) {
+	var out, errb bytes.Buffer
+	vars := map[string]string{"DB_PATH": filepath.Join(t.TempDir(), "d.db"), "CLOUDFLARE_ACCESS_MODE": "on"}
+	if code := run([]string{"migrate"}, envOf(vars), &out, &errb); code != 0 || !strings.Contains(out.String(), "migrations applied") {
+		t.Fatalf("migrate with a bad mode: code %d, stdout %s, stderr %s", code, out.String(), errb.String())
+	}
+	s, err := loadSettings(flag.NewFlagSet("t", flag.ContinueOnError), nil, envOf(vars))
+	if err != nil || s.AccessModeErr == nil {
+		t.Fatalf("loadSettings: %v, mode error %v", err, s.AccessModeErr)
+	}
+	db, err := openDB(s.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := buildServer(s, db, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))); err == nil || !strings.Contains(err.Error(), "CLOUDFLARE_ACCESS_MODE must be enforce, report or off") {
+		t.Fatalf("buildServer accepted a bad mode: %v", err)
+	}
+}
+
 // The startup log states the Access mode, and off ignores even a partial set of the three
 // settings (which enforce and report refuse).
 func TestStartupLogsTheAccessMode(t *testing.T) {

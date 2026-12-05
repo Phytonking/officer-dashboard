@@ -157,8 +157,12 @@ type settings struct {
 	TolerancePercent, ToleranceCents string
 	AccessTeam, AccessAudience       string
 	AccessServiceAudience            string
-	// AccessMode is CLOUDFLARE_ACCESS_MODE; enforce when unset.
+	// AccessMode is CLOUDFLARE_ACCESS_MODE; enforce when unset. AccessModeErr is set when
+	// the value is not one the dashboard accepts. Only serve refuses it (serve,
+	// buildServer), so a typo there does not stop migrate, backups, restores or the other
+	// subcommands that never check Access.
 	AccessMode     cloudflare.AccessMode
+	AccessModeErr  error
 	TrustedProxies string // TRUSTED_PROXIES: CIDRs/IPs whose X-Forwarded-For is believed
 	// ManagedDir is MANAGED_SECRETS_DIR, where keys saved in the dashboard live; Host holds
 	// what the host sets for each of those keys, the value a removed key falls back to.
@@ -224,11 +228,7 @@ func loadSettings(fs *flag.FlagSet, args []string, getenv func(string) string) (
 	s.DevAuthKey = env("DEV_AUTH_KEY", "")
 	s.AccessTeam, s.AccessAudience = env("CLOUDFLARE_ACCESS_TEAM_DOMAIN", ""), env("CLOUDFLARE_ACCESS_AUD", "")
 	s.AccessServiceAudience = env("CLOUDFLARE_ACCESS_SERVICE_AUD", "")
-	mode, err := cloudflare.ParseAccessMode(env(cloudflare.AccessModeEnv, ""))
-	if err != nil {
-		return s, err
-	}
-	s.AccessMode = mode
+	s.AccessMode, s.AccessModeErr = cloudflare.ParseAccessMode(env(cloudflare.AccessModeEnv, ""))
 	s.TrustedProxies = env("TRUSTED_PROXIES", "")
 	s.TolerancePercent, s.ToleranceCents = env("AGENT_SETTLEMENT_TOLERANCE_PERCENT", ""), env("AGENT_SETTLEMENT_TOLERANCE_CENTS", "")
 	s.AppURLSet = s.AppURL != ""
@@ -303,6 +303,9 @@ func buildServer(s settings, db *store.DB, log *slog.Logger) (*api.Server, error
 		if trusted, err = api.ParseTrustedProxies(s.TrustedProxies); err != nil {
 			return nil, err
 		}
+	}
+	if s.AccessModeErr != nil {
+		return nil, s.AccessModeErr
 	}
 	access, err := api.NewAccessVerifierMode(s.AccessMode, s.AccessTeam, s.AccessAudience, s.AccessServiceAudience)
 	if err != nil {
@@ -413,6 +416,9 @@ func serve(args []string, getenv func(string) string, log *slog.Logger) error {
 	s, err := loadSettings(fs, args, getenv)
 	if err != nil {
 		return err
+	}
+	if s.AccessModeErr != nil {
+		return s.AccessModeErr
 	}
 	s.DBPath, err = filepath.Abs(s.DBPath)
 	if err != nil {

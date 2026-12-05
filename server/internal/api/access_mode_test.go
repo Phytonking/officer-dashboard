@@ -63,6 +63,10 @@ func TestAccessModeEnforceAndReportValidateTheSettings(t *testing.T) {
 	if _, err := NewAccessVerifierMode("bogus", "test-team.cloudflareaccess.com", "aud", "service"); err == nil {
 		t.Error("an unknown mode gave a verifier")
 	}
+	// The zero mode is unset, which means enforce, as CLOUDFLARE_ACCESS_MODE's own reading does.
+	if v, err := NewAccessVerifierMode("", "test-team.cloudflareaccess.com", "aud", "service"); err != nil || v.Mode() != cloudflare.AccessEnforce || !v.Enforcing() {
+		t.Errorf("an empty mode: %v, %v", v, err)
+	}
 	if v, _ := NewAccessVerifier("test-team.cloudflareaccess.com", "aud", "service"); v.Mode() != cloudflare.AccessEnforce || !v.Enforcing() {
 		t.Error("NewAccessVerifier is not enforce")
 	}
