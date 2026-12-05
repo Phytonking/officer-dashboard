@@ -130,8 +130,9 @@ invalid value stops the backup service with an error that names the variable.
 the **last backup** to be one interval plus two hours old: 3 hours for `hourly`, 8
 hours for `6h`, 26 hours for `daily`. When the backup service is not running, or runs
 an image from before 0.19.0, it cannot report a schedule, and **last backup** is
-`could not check`. Only when verify cannot read the Compose stack at all does it use
-the seed values in `backup.env` instead.
+`could not check`, as it is when `docker compose ps` fails. Only when verify is given
+no stack state at all (`dashboard setup verify` run by itself, not through
+`scripts/setup verify`) does it use the seed values in `backup.env` instead.
 
 #### Retention in the backup Worker
 

@@ -343,9 +343,10 @@ revision 5 retention" under **Needs your attention**.
 
 *Expect a "Backup store pruned N snapshots" alert in the first days* after moving
 from `hourly` to `daily` with the revision 5 Worker (when the Worker has a working
-Discord webhook). The old hourly snapshots now expire by age, in batches of about 24
-to 47 at a time, more than the three that ordinary pruning stays under. It stops once
-they are gone.
+Discord webhook). The old hourly snapshots now expire by age, at the daily backup: up
+to about 24 a day over the first two or three days, or up to 48 at once if the Worker
+is redeployed days after the update. That is more than the three that ordinary pruning
+stays under. It stops once they are gone.
 
 For a restore drill: the updater's pre-update snapshot is stored as an hourly snapshot,
 and on the `daily` schedule revision 5 deletes hourly snapshots after 48 hours. To
