@@ -131,8 +131,8 @@ the **last backup** to be one interval plus two hours old: 3 hours for `hourly`,
 hours for `6h`, 26 hours for `daily`. When the backup service is not running, or runs
 an image from before 0.19.0, it cannot report a schedule, and **last backup** is
 `could not check`, as it is when `docker compose ps` fails. Only when verify is given
-no stack state at all (`dashboard setup verify` run by itself, not through
-`scripts/setup verify`) does it use the seed values in `backup.env` instead.
+no schedule and no error for it (`dashboard setup verify` run by itself, or a
+`scripts/setup` from before 0.19.0) does it use the seed values in `backup.env` instead.
 
 #### Retention in the backup Worker
 
