@@ -95,6 +95,10 @@ func TestVerifyReportsTheAccessMode(t *testing.T) {
 		"report with nothing set":    {"CLOUDFLARE_ACCESS_MODE=report\n", verify.OK, verify.Info, "verification is off whatever the mode", 0},
 		"nothing set":                {"", verify.OK, "", "", 0},
 		"a value it does not accept": {set + "CLOUDFLARE_ACCESS_MODE=on\n", verify.OK, verify.Problem, "CLOUDFLARE_ACCESS_MODE must be enforce, report or off", 1},
+		// A partial or invalid set stops the dashboard in report as in enforce: the settings
+		// line is that problem, and no mode line claims verification is off or pending.
+		"report with a partial set":   {envAccessAUD + "=aud-site\nCLOUDFLARE_ACCESS_MODE=report\n", verify.Problem, "", "", 1},
+		"report with an invalid team": {envAccessTeam + "=club.example\n" + envAccessAUD + "=aud-site\n" + envAccessSvcAUD + "=aud-services\nCLOUDFLARE_ACCESS_MODE=report\n", verify.Problem, "", "", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -138,7 +142,38 @@ func TestVerifyReportsTheAccessMode(t *testing.T) {
 				t.Fatalf("report mode is not listed as a step still to take:\n%s", text)
 			case tc.mode == verify.Info && (!strings.Contains(text, "For information (") || !strings.Contains(text, " for information.")):
 				t.Fatalf("an info line is not listed for information:\n%s", text)
+			case tc.settings == verify.Info && !strings.Contains(text, "; what to do: "):
+				t.Fatalf("settings ignored while off lost what to do about them:\n%s", text)
 			}
 		})
+	}
+}
+
+// In report mode a site audience that does not match is still a problem (enforce would
+// refuse every browser request), but verify does not claim the dashboard refuses them now.
+func TestVerifySiteAudienceMismatchUnderReportMode(t *testing.T) {
+	const (
+		site  = "6f0c2b1e9a7d4c3b8e5f1a2d3c4b5a69788796a5b4c3d2e1f0a1b2c3d4e5f607"
+		other = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	)
+	dir := t.TempDir()
+	config := envAccessTeam + "=club.cloudflareaccess.com\n" + envAccessAUD + "=" + site + "\n" + envAccessSvcAUD + "=svc\nCLOUDFLARE_ACCESS_MODE=report\n"
+	if err := os.WriteFile(filepath.Join(dir, "dashboard.env"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("APP_URL=https://dash.club.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signIn := &http.Client{Transport: signingKeyTransport(func(r *http.Request) (*http.Response, error) {
+		h := http.Header{}
+		h.Set("Location", "https://club.cloudflareaccess.com/cdn-cgi/access/login/dash.club.example?kid="+other+"&redirect_url=%2F")
+		return &http.Response{StatusCode: http.StatusFound, Header: h, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	v := verifyRun{dir: dir, deps: Deps{HTTPClient: withFakeSigningKeys(t, signIn, 0)}}
+	v.accessSettings(t.Context())
+	c := v.report.Checks[0]
+	if c.Status != verify.Problem || !strings.Contains(c.Found, "logs every browser request as refused (mode=report) and would refuse them all once CLOUDFLARE_ACCESS_MODE=enforce") ||
+		strings.Contains(c.Found, "the dashboard refuses every") {
+		t.Fatalf("%s: %s", c.Status, c.Found)
 	}
 }

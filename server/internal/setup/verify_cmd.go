@@ -36,9 +36,10 @@ input), the dashboard through its public hostname and Cloudflare Access in front
 (the checks of mcp-check), the backup store and the last backup, the service tokens'
 expiry dates recorded in setup-state.json, and the Discord client credentials.
 
-Each check is ok, a problem, or could not be checked, with what was found, what was
-expected and what to do. Exit codes: 0 every check ok, 1 a problem, 2 usage, 3 no
-problem but something could not be checked.
+Each check is ok, a problem, could not be checked, pending (a step still to take, such
+as switching Access from report mode to enforce) or for information, with what was found,
+what was expected and what to do. Exit codes: 0 no problem (pending and for-information
+checks included), 1 a problem, 2 usage, 3 no problem but something could not be checked.
 
 Flags:
 `
@@ -621,8 +622,9 @@ func (v *verifyRun) inviteDMs(ctx context.Context) {
 // siteAudience compares the configured team and site audience with the application
 // Cloudflare actually sends a signed-out visitor of APP_URL to sign in to. A mismatch
 // means the dashboard would refuse every browser request once restarted with these
-// settings; it is reported before the restart, not found after it.
-func (v *verifyRun) siteAudience(ctx context.Context, c *verify.Check, team, aud, svc string) {
+// settings; it is reported before the restart, not found after it. In report mode the
+// requests are let through and only logged as refused, which the finding says (report).
+func (v *verifyRun) siteAudience(ctx context.Context, c *verify.Check, team, aud, svc string, report bool) {
 	app := realValue(v.dir, ".env", "APP_URL")
 	if app == "" {
 		return
@@ -636,15 +638,15 @@ func (v *verifyRun) siteAudience(ctx context.Context, c *verify.Check, team, aud
 	switch {
 	case gotTeam != team:
 		c.Status, c.Found = verify.Problem, "Cloudflare sends sign-ins for "+app+" to the team "+gotTeam+", but "+envAccessTeam+" is "+team+
-			": with these settings the dashboard refuses every request"
+			": with these settings "+refusesEvery("", report)
 		c.Do = []string{"set " + envAccessTeam + "=" + gotTeam + " in dashboard.env, or remove all three Access verification settings, before restarting"}
 	case gotAUD == svc:
 		c.Status, c.Found = verify.Problem, "the site is gated by the application whose audience is in "+envAccessSvcAUD+" ("+gotAUD+"): "+
-			envAccessAUD+" and "+envAccessSvcAUD+" are swapped, so the dashboard refuses every browser request"
+			envAccessAUD+" and "+envAccessSvcAUD+" are swapped, so "+refusesEvery("browser ", report)
 		c.Do = []string{"swap the two values in dashboard.env, or remove all three Access verification settings, before restarting"}
 	case gotAUD != aud:
 		c.Status, c.Found = verify.Problem, "Cloudflare sends sign-ins for "+app+" to the application with audience "+gotAUD+", but "+envAccessAUD+" is "+aud+
-			": with these settings the dashboard refuses every browser request (reason=wrong_audience in its log)"
+			": with these settings "+refusesEvery("browser ", report)+" (reason=wrong_audience in its log)"
 		c.Do = []string{"`scripts/setup preview` names the application that gates the site; set " + envAccessAUD + "=" + gotAUD +
 			" if that is the Officer Dashboard application, or remove all three Access verification settings, before restarting"}
 	default:
@@ -652,12 +654,23 @@ func (v *verifyRun) siteAudience(ctx context.Context, c *verify.Check, team, aud
 	}
 }
 
+// refusesEvery says what a mismatched setting does to every request of a kind ("" or
+// "browser "): enforce refuses each one; report lets it through but logs it as refused.
+func refusesEvery(kind string, report bool) string {
+	if report {
+		return "the dashboard logs every " + kind + "request as refused (mode=report) and would refuse them all once " + cloudflare.AccessModeEnv + "=enforce"
+	}
+	return "the dashboard refuses every " + kind + "request"
+}
+
 // accessMode reports CLOUDFLARE_ACCESS_MODE: what the dashboard does with an assertion
 // that does not verify. Enforce (or unset) is ok. Report is a temporary state with a step
 // still to take (pending: switch to enforce after a day with no refusals). Off is listed for
 // information with the way back. A value the dashboard does not accept is a problem,
-// because it then does not start.
-func (v *verifyRun) accessMode(sec, raw string, mode cloudflare.AccessMode, err error, configured bool) {
+// because it then does not start. set says how many of the three settings are set and
+// usable is whether they form a set the dashboard accepts (all three, a valid team domain,
+// two different audiences).
+func (v *verifyRun) accessMode(sec, raw string, mode cloudflare.AccessMode, err error, set int, usable bool) {
 	env := cloudflare.AccessModeEnv
 	c := verify.Check{Section: sec, Name: "Access verification mode", Expected: env + "=enforce (or unset) once report mode has logged no refusals for a day of normal use"}
 	switch {
@@ -667,10 +680,14 @@ func (v *verifyRun) accessMode(sec, raw string, mode cloudflare.AccessMode, err 
 	case mode == cloudflare.AccessOff:
 		c.Status, c.Found = verify.Info, "off: the dashboard checks no assertion and learns no sign-in email, whatever the three settings say. "+
 			"To turn verification on, set "+env+"=report first (docs/deploy/updating.md, \"Re-enable Access verification\")"
-	case !configured && raw == "":
+	case set == 0 && raw == "":
 		return // Verification is off because the settings are absent; the line above says so.
-	case !configured:
-		c.Status, c.Found = verify.Info, env+"="+string(mode)+", but the three settings are not all set, so verification is off whatever the mode"
+	case set == 0:
+		c.Status, c.Found = verify.Info, env+"="+string(mode)+", but none of the three settings is set, so verification is off whatever the mode"
+	case !usable:
+		// A partial or invalid set stops the dashboard in report and enforce alike; the
+		// settings line above is that problem, and the mode changes nothing until it is fixed.
+		return
 	case mode == cloudflare.AccessReport:
 		c.Status, c.Found = verify.Pending, "report mode: switch to enforce after 24h with zero refusals. Until then the dashboard checks every assertion and logs each refusal with mode=report, but refuses no request"
 		c.Do = []string{"in server/deploy, list the last day's refusals with " + accessRefusalWatch + "; once a full day of normal use shows none, set " + env +
@@ -715,7 +732,7 @@ func (v *verifyRun) accessSettings(ctx context.Context) {
 			c.Do = []string{"check that the setup container can reach the team's HTTPS signing key endpoint, then run setup verify again before restarting with verification enabled"}
 		} else {
 			c.Status, c.Found = verify.OK, "all three set for "+team+" and usable signing keys loaded"
-			v.siteAudience(ctx, &c, team, aud, svc)
+			v.siteAudience(ctx, &c, team, aud, svc, modeErr == nil && mode == cloudflare.AccessReport)
 		}
 	}
 	if off {
@@ -730,7 +747,8 @@ func (v *verifyRun) accessSettings(ctx context.Context) {
 		}
 	}
 	v.add(c)
-	v.accessMode(sec, rawMode, mode, modeErr, count(team, aud, svc) == 3)
+	n := count(team, aud, svc)
+	v.accessMode(sec, rawMode, mode, modeErr, n, n == 3 && cloudflare.ValidAccessTeamDomain(team) && aud != svc)
 
 	spec := hostfiles.AccessSyncToken
 	file, group, account := get(spec.EnvKey), get(envSyncGroup), get(envSyncAccount)

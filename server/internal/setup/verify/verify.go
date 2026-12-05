@@ -126,8 +126,18 @@ func (r *Report) Write(w io.Writer, hide ...string) error {
 			d = append(d, label+do)
 		}
 		if c.Status == Info {
-			// Listed under "For information": its first detail line is the finding.
-			items = append(items, plan.Attention{Kind: string(c.Status), Title: c.Section + ": " + c.Name, Detail: []string{c.Found}, Info: true})
+			// Listed under "For information" as one line: the finding, then what to do
+			// before it matters, so a fix (such as for settings ignored while Access is off)
+			// is not lost.
+			line := c.Found
+			for i, do := range c.Do {
+				if i == 0 {
+					line += "; what to do: " + do
+				} else {
+					line += "; or: " + do
+				}
+			}
+			items = append(items, plan.Attention{Kind: string(c.Status), Title: c.Section + ": " + c.Name, Detail: []string{line}, Info: true})
 			continue
 		}
 		items = append(items, plan.Attention{Kind: string(c.Status), Title: c.Section + ": " + c.Name, Detail: d})
