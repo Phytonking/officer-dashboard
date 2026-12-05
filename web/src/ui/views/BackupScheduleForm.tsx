@@ -1,12 +1,15 @@
 import { useState } from 'preact/hooks';
 import { api } from '../../lib/api/client';
-import type { BackupSettings } from '../../lib/contracts';
+import type { BackupSettings, SetupStatus } from '../../lib/contracts';
 import { errorMessage } from '../components/states';
 
 const recoveryWindow = { hourly: '1 hour', '6h': '6 hours', daily: '24 hours' };
 
-/** `driveConnected`: whether a Google Drive account takes the copies; undefined while unknown. */
-export function BackupScheduleForm({ saved, onSaved, driveConnected }: { saved: BackupSettings; onSaved: (settings: BackupSettings) => void; driveConnected?: boolean }) {
+/**
+ * `driveState`: the Google Drive integration's state from the setup status (connected, configured,
+ * missing: no account or no root folder yet, error: needs attention); undefined while unknown.
+ */
+export function BackupScheduleForm({ saved, onSaved, driveState }: { saved: BackupSettings; onSaved: (settings: BackupSettings) => void; driveState?: SetupStatus['integrations'][number]['state'] }) {
   const hour = String(saved.d1UtcHour).padStart(2, '0') + ':00 UTC';
   const [d1, setD1] = useState(saved.d1Schedule);
   const [drive, setDrive] = useState(saved.driveSchedule);
@@ -50,8 +53,11 @@ export function BackupScheduleForm({ saved, onSaved, driveConnected }: { saved: 
         </select>
       </label>
       <p id="backup-drive-hint" class="field-hint">{drive === 'off' ? 'Scheduled Drive copies are off.' : 'An encrypted copy goes to the connected Drive account ' + drive + '.'}</p>
-      {drive !== 'off' && driveConnected === false && <p class="notice notice--attention" role="status" data-backup-drive-missing>
-        No Google Drive account is connected, so no Drive copies are made until one is. <a href="#drive">Connect Google Drive</a>
+      {drive !== 'off' && driveState === 'missing' && <p class="notice notice--attention" role="status" data-backup-drive-missing>
+        Google Drive is not set up (an account and a root folder), so no Drive copies are made until it is. <a href="#drive">Set up Google Drive</a>
+      </p>}
+      {drive !== 'off' && driveState === 'error' && <p class="notice notice--attention" role="status" data-backup-drive-missing>
+        Google Drive needs attention, so Drive copies may not be made. <a href="#drive">Check Google Drive</a>
       </p>}
     </div>
     <div><button class="btn btn--primary" type="submit" disabled={busy || !changed}>{busy ? 'Saving…' : 'Save backup schedule'}</button></div>

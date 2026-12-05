@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { SettingsSection } from '../components/SettingsSection';
+import { isSetupTarget, settingsTarget } from '../../lib/settingsSections';
 import type { SetupStep } from '../../lib/contracts';
 import { useApi } from '../../lib/api/useApi';
 import { can, type CurrentUser } from '../../lib/session';
@@ -11,7 +12,7 @@ import { DrivePanel } from '../views/DrivePanel';
 import { BackupScheduleForm } from '../views/BackupScheduleForm';
 import { OrgGooglePanel } from '../views/OrgGooglePanel';
 
-const driveWord = { connected: 'Drive connected', configured: 'Drive configured', missing: 'Drive not connected', error: 'Drive needs attention' } as const;
+const driveWord = { connected: 'Drive connected', configured: 'Drive configured', missing: 'Drive not set up', error: 'Drive needs attention' } as const;
 const d1Word = { hourly: 'hourly', '6h': 'every 6 hours', daily: 'daily' } as const;
 const driveCopyWord = { off: 'Drive copies off', weekly: 'Drive copies weekly', monthly: 'Drive copies monthly' } as const;
 
@@ -32,6 +33,9 @@ export function AdvancedSettings({ me, pinned, children }: { me: CurrentUser; pi
   return <SettingsSection id="advanced" title="Advanced" pinned={pinned} summary={manager ? summary || 'Connections and install checks' : 'Dashboard tour and welcome intro'} attention={attention ?? (backups.status === 'error' ? 'Backup schedule unavailable' : undefined)}>
     {me.isOwner && me.orgSetupRequired && <p class="notice notice--info" role="status" data-org-setup-unfinished>
       Organization setup is unfinished. <a href="/org-setup">Return to organization setup</a>
+    </p>}
+    {!manager && isSetupTarget(settingsTarget()) && <p class="notice" data-advanced-needs-permission>
+      Connections, backups and install checks require Manage connections.
     </p>}
     {manager && <SetupChecklist me={me} status={status} backups={backups} />}
     {children}
@@ -91,12 +95,12 @@ export function InstallSteps({ steps }: { steps: SetupStep[] }) {
 function SetupChecklist({ me, status, backups }: { me: CurrentUser; status: ReturnType<typeof useApi<'setupStatus'>>; backups: ReturnType<typeof useApi<'backupSettingsGet'>> }) {
   return <div class="stack settings settings--ledger">
     <p class="page-sub">Review integration status and manage the dashboard’s Google accounts.</p>
-    <div><button type="button" class="btn" onClick={status.reload}>Refresh status</button></div>
+    <div><button type="button" class="btn" onClick={() => { status.reload(); backups.reload(); }}>Refresh status</button></div>
     <Section level={3} title="Backup schedule" id="backups">
       {backups.status === 'loading' ? <Loading rows={2} label="Loading backup schedule" /> :
         backups.status === 'error' ? <ErrorState error={backups.error} onRetry={backups.reload} /> :
-        <BackupScheduleForm saved={backups.data} onSaved={backups.set}
-          driveConnected={status.status === 'ready' ? status.data.integrations.some((item) => item.key === 'drive' && (item.state === 'connected' || item.state === 'configured')) : undefined} />}
+        <BackupScheduleForm saved={backups.data} onSaved={(saved) => { backups.set(saved); status.reload(); }}
+          driveState={status.status === 'ready' ? status.data.integrations.find((item) => item.key === 'drive')?.state : undefined} />}
       <p class="field-hint">{status.data?.steps.find(step => step.key === 'backups')?.detail ??
         (status.status === 'loading' ? 'Checking the last backup…' : 'Last successful backup time unavailable.')}</p>
     </Section>
