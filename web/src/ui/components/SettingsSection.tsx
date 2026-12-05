@@ -22,7 +22,9 @@ export function SettingsSection({ id, title, summary, attention, pinned = false,
     const navigate = () => {
       const next = settingsTarget();
       setTarget(next);
-      setExpanded(settingsSection(next) === id);
+      // Open the section a link points into; leave the others as the person left them, so a
+      // link never hides a section they are editing in.
+      if (settingsSection(next) === id) setExpanded(true);
     };
     window.addEventListener('hashchange', navigate);
     window.addEventListener('cseed:locationchange', navigate);
