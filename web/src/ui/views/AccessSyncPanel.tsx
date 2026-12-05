@@ -1,5 +1,5 @@
-import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { createContext, type ComponentChildren } from 'preact';
+import { useContext, useState } from 'preact/hooks';
 import { api, ApiCallError } from '../../lib/api/client';
 import { useApi } from '../../lib/api/useApi';
 import type { AccessState, AccessSyncItem, AccessSyncStatus } from '../../lib/contracts';
@@ -7,6 +7,10 @@ import { ACCESS_SOURCE_LABEL, ACCESS_STATE } from '../../lib/accessEmail';
 import { fmtDateTime } from '../../lib/format';
 import { PeopleChip } from '../components/PeopleTable';
 import { AccessTakeOverSection } from './AccessTakeOver';
+import { Hn } from '../components/Hn';
+
+/** The level of the panel's small sub-list headings (ItemList, EmailList), one below its own. */
+const SubLevel = createContext(4);
 
 /** A person's Cloudflare access chip. */
 export function AccessChip({ access }: { access: AccessState | undefined }) {
@@ -29,21 +33,45 @@ const PAUSED_REASON: Record<string, string> = {
   unexpected_answer: 'Cloudflare sent an unexpected answer. Check the group, then resume.',
 };
 
-/** The banner above the list when the sync needs someone: failing, held, paused, or its token expiring. */
-export function AccessSyncBanner({ s }: { s: AccessSyncStatus | null }) {
-  if (!s?.configured) return null;
-  const lines: string[] = [];
-  if (s.paused) lines.push(`The Cloudflare access sync is paused. ${PAUSED_REASON[s.pausedReason ?? ''] ?? ''}`.trim());
-  if (s.held) lines.push(s.held.plan.preview ? 'The Cloudflare access sync is ready to start. Someone with Approve sign-in changes reviews it, then presses Start syncing.' : 'Cloudflare access changes are waiting for someone with Approve sign-in changes.');
-  if (s.failing) lines.push(`The Cloudflare access sync has been failing since ${fmtDateTime(s.failingSince!)}. Changes are saved and go through when it recovers.`);
-  if (s.token?.expiringSoon) lines.push('The Cloudflare access sync token expires within 30 days. Roll it in Cloudflare, replace the token file, then restart.');
-  if (!lines.length) return null;
+/**
+ * The sync's state in one word and colour, the same in the panel's summary, the "Access sign-in
+ * sync" row of Cloudflare connectors and the Access sync install step. Red for what the attention
+ * rules count (paused, waiting for approval, failing, token expiring within 30 days); green when
+ * it runs; grey "To do" when the sync is not configured.
+ */
+export type SyncState = { key: 'off' | 'paused' | 'waiting' | 'failing' | 'token' | 'on'; word: string; badge: string; attention: boolean };
+export function accessSyncState(s: AccessSyncStatus): SyncState {
+  if (!s.configured) return { key: 'off', word: 'To do', badge: 'badge--neutral', attention: false };
+  if (s.paused) return { key: 'paused', word: 'Paused', badge: 'badge--negative', attention: true };
+  if (s.held || !s.started) return { key: 'waiting', word: 'Waiting for approval', badge: 'badge--negative', attention: true };
+  if (s.failing) return { key: 'failing', word: 'Failing', badge: 'badge--negative', attention: true };
+  if (s.token?.expiringSoon) return { key: 'token', word: 'Token expiring', badge: 'badge--negative', attention: true };
+  return { key: 'on', word: 'On', badge: 'badge--positive', attention: false };
+}
+
+/** Why the sync needs someone, in a few words each: paused, changes held, failing, token expiring. Empty when it does not. */
+export function accessSyncAttention(s: AccessSyncStatus | null | undefined): string[] {
+  if (!s?.configured) return [];
+  const why: string[] = [];
+  if (s.paused) why.push('paused');
+  if (s.held) why.push(s.held.plan.preview ? 'ready to start, waiting for approval' : 'changes waiting for approval');
+  if (s.failing) why.push(`failing since ${fmtDateTime(s.failingSince!)}`);
+  if (s.token?.expiringSoon) why.push('its token expires within 30 days');
+  return why;
+}
+
+/**
+ * The Officers page's one line when the sync needs someone (D-9/D-11): what is wrong and a link
+ * to the sync panel, which lives in Settings › Advanced › Cloudflare connectors.
+ */
+export function AccessSyncAttentionLine({ s }: { s: AccessSyncStatus | null }) {
+  const why = accessSyncAttention(s);
+  if (!why.length) return null;
   return (
-    <div class="notice notice--attention" role="status" data-access-sync-banner>
-      {lines.map((l) => (
-        <p key={l}>{l}</p>
-      ))}
-    </div>
+    <p class="notice notice--negative access-sync-line" role="status" data-access-sync-attention>
+      <strong>The Cloudflare access sync needs attention:</strong> {why.join('; ')}.{' '}
+      <a href="/settings#sign-in-list">Review it in Settings › Advanced</a>
+    </p>
   );
 }
 
@@ -57,12 +85,13 @@ function Fact({ label, children, data }: { label: string; children: ComponentChi
 }
 
 function ItemList({ items, label, data }: { items: AccessSyncItem[]; label: string; data: string }) {
+  const sub = useContext(SubLevel);
   if (!items.length) return null;
   return (
     <div class="stack" {...{ [`data-access-${data}`]: '' }}>
-      <h4 class="small">
+      <Hn level={sub} class="small">
         {label} ({items.length})
-      </h4>
+      </Hn>
       <ul class="access-sync-list">
         {items.map((it) => (
           <li key={it.email} data-access-item={it.email}>
@@ -102,12 +131,13 @@ function ItemList({ items, label, data }: { items: AccessSyncItem[]; label: stri
 }
 
 function EmailList({ emails, label, hint, data }: { emails: string[]; label: string; hint: string; data: string }) {
+  const sub = useContext(SubLevel);
   if (!emails.length) return null;
   return (
     <div class="stack" {...{ [`data-access-${data}`]: '' }}>
-      <h4 class="small">
+      <Hn level={sub} class="small">
         {label} ({emails.length})
-      </h4>
+      </Hn>
       <p class="small muted">{hint}</p>
       <ul class="access-sync-list">
         {emails.map((e) => (
@@ -125,7 +155,7 @@ function EmailList({ emails, label, hint, data }: { emails: string[]; label: str
  * (`s.canManage`) approves, pauses and resumes; taking over and releasing emails is for owners
  * only, as on the server.
  */
-export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus; isOwner: boolean; onChanged: () => void }) {
+export function AccessSyncPanel({ s, isOwner, onChanged, level = 3 }: { s: AccessSyncStatus; isOwner: boolean; onChanged: () => void; level?: number }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = async (fn: () => Promise<unknown>) => {
@@ -141,13 +171,15 @@ export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus
       setBusy(false);
     }
   };
-  const summary = !s.configured ? 'Off' : s.paused ? 'Paused' : s.held ? (s.held.plan.preview ? 'Ready to start' : 'Changes held') : !s.started ? 'Not started' : s.failing ? 'Failing' : 'On';
+  const state = accessSyncState(s);
   const held = s.held;
   const takeOverHint = isOwner ? 'Remove them by hand, or take them over below.' : 'Remove them by hand; only an owner can take them over.';
   return (
-    <details class="card access-sync" data-access-sync open={!!(s.configured && (held || s.paused))}>
+    <SubLevel.Provider value={level + 1}>
+    {/* Open whenever the sync needs someone, so what needs attention is in view. */}
+    <details class="card access-sync" data-access-sync open={accessSyncAttention(s).length > 0}>
       <summary>
-        <strong>Cloudflare access</strong> <span class="muted small" data-access-sync-summary>{summary}</span>
+        <strong>Cloudflare access</strong> <span class={`badge ${state.badge}`} data-access-sync-summary={state.key}>{state.word}</span>
       </summary>
       {!s.configured ? (
         <div class="stack">
@@ -174,7 +206,7 @@ export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus
           </dl>
           {held && (
             <section class="stack" data-access-held>
-              <h3>{held.plan.preview ? 'Preview: what Start syncing would do' : 'Held for review'}</h3>
+              <Hn level={level}>{held.plan.preview ? 'Preview: what Start syncing would do' : 'Held for review'}</Hn>
               {held.holds.map((h) => (
                 <p key={h.guard} class="notice notice--info small" data-access-hold={h.guard}>
                   {h.reason}
@@ -209,7 +241,7 @@ export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus
           )}
           {s.plan && !held && (
             <section class="stack" data-access-plan>
-              <h3>Next pass</h3>
+              <Hn level={level}>Next pass</Hn>
               {s.plan.adds.length + s.plan.removes.length === 0 ? <p class="small muted">Nothing to change.</p> : null}
               <ItemList items={s.plan.adds} label="Add" data="plan-adds" />
               <ItemList items={s.plan.removes} label="Remove" data="plan-removes" />
@@ -223,10 +255,10 @@ export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus
               <EmailList emails={s.plan.byHand} label="In the group, not recorded by the dashboard (for example after a restore)" hint={`Still in Cloudflare; the dashboard doesn’t manage these. ${takeOverHint} The dashboard won’t remove these when the person is turned off.`} data="unmanaged-wanted" />
             </>
           )}
-          {s.started && isOwner && <AccessTakeOverSection s={s} onChanged={onChanged} />}
+          {s.started && isOwner && <AccessTakeOverSection s={s} onChanged={onChanged} level={level} />}
           {s.inviteGrants.length > 0 && (
             <div class="stack" data-access-invite-grants>
-              <h4 class="small">Granted through invites, before anyone signed in ({s.inviteGrants.length})</h4>
+              <Hn level={level + 1} class="small">Granted through invites, before anyone signed in ({s.inviteGrants.length})</Hn>
               <ul class="access-sync-list">
                 {s.inviteGrants.map((g) => (
                   <li key={g.inviteId} data-access-grant={g.email}>
@@ -251,7 +283,7 @@ export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus
           )}
           {s.revocations.length > 0 && (
             <div class="stack" data-access-revocations>
-              <h4 class="small">Sessions still to end ({s.revocations.length})</h4>
+              <Hn level={level + 1} class="small">Sessions still to end ({s.revocations.length})</Hn>
               <ul class="access-sync-list">
                 {s.revocations.map((r) => (
                   <li key={r.email}>
@@ -283,24 +315,33 @@ export function AccessSyncPanel({ s, isOwner, onChanged }: { s: AccessSyncStatus
         </div>
       )}
     </details>
+    </SubLevel.Provider>
   );
 }
 
 /**
- * The sign-in list in Settings › Advanced and in organization setup's review step: whether the
- * dashboard manages it, and, when the first sync is waiting for approval, the preview with
- * the approve action right there.
+ * The sign-in list, in Settings › Advanced › Cloudflare connectors and in organization setup's
+ * review step: whether the dashboard manages it, and when it does, the whole Cloudflare access
+ * panel (status, next pass, held changes and their approval, invites, take-over, pause and
+ * resume). The panel lives here only: the Officers page links to it when the sync needs someone.
+ * `level` is the title's heading level (Advanced: 4, under Cloudflare connectors; organization
+ * setup: 2). `sync` shares Advanced's own status read, so an approval updates its counts too;
+ * `onChanged` runs after any change the panel makes.
  */
-/** `nested`: under a Settings section's heading, so the title is an h3. */
-export function SignInListSetup({ isOwner, nested = false }: { isOwner: boolean; nested?: boolean }) {
-  const st = useApi('accessSyncStatus');
+export function SignInListSetup({ isOwner, nested = false, level, sync, onChanged }: {
+  isOwner: boolean; nested?: boolean; level?: number;
+  sync?: ReturnType<typeof useApi<'accessSyncStatus'>>; onChanged?: () => void;
+}) {
+  const own = useApi('accessSyncStatus', {}, null, !sync);
+  const st = sync ?? own;
   if (st.status !== 'ready') return null;
   const s = st.data;
+  const title = level ?? (nested ? 3 : 2);
   const phase = !s.configured ? 'off' : !s.started ? 'waiting' : s.paused ? 'paused' : 'on';
   return (
-    <section class="section" aria-labelledby="sign-in-list" data-sign-in-list={phase}>
+    <section class="section sign-in-list" aria-labelledby="sign-in-list" data-sign-in-list={phase}>
       <div class="section-head">
-        {nested ? <h3 id="sign-in-list">Sign-in list</h3> : <h2 id="sign-in-list">Sign-in list</h2>}
+        <Hn level={title} id="sign-in-list">Sign-in list</Hn>
       </div>
       <div class="stack stack--tight">
         {phase === 'off' && (
@@ -317,7 +358,7 @@ export function SignInListSetup({ isOwner, nested = false }: { isOwner: boolean;
         )}
         {phase === 'paused' && <p class="notice notice--attention" role="status">The sign-in list sync is paused. New people get no one-time code until someone with Approve sign-in changes resumes it.</p>}
         {phase === 'on' && <p>The dashboard keeps the Cloudflare sign-in list in step with everyone’s sign-in email: a new person can get a one-time code within seconds of being invited.</p>}
-        {s.configured && <AccessSyncPanel s={s} isOwner={isOwner} onChanged={st.reload} />}
+        {s.configured && <AccessSyncPanel s={s} isOwner={isOwner} level={title + 1} onChanged={() => { st.reload(); onChanged?.(); }} />}
       </div>
     </section>
   );
