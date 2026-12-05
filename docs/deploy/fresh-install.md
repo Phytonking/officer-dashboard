@@ -740,18 +740,28 @@ needs no Cloudflare token.
 <install-dir>/scripts/setup verify
 ```
 
-*You should see* a list of checks marked `ok`, ending with:
+*You should see* a list of checks marked `ok`, and one marked `pending`:
+**Access verification mode**, `report mode: switch to enforce after 24h with zero
+refusals`. Setup turned Cloudflare Access verification on in report mode, which checks
+every request but refuses none yet. The run ends with:
 
 ```text
-The install works as the documentation describes.
+No problem found; the pending items above are steps still to take.
 ```
 
-**The install passes when every line is `ok`, or when the only line that is not is
-the one described next.** Anything else under **Needs your attention** is a real
-finding: it says what was found, what was expected and what to do. (For scripts: it
-exits 0 when every check is ok, 1 on a problem, 3 when something could not be checked.)
+**The install passes when every line is `ok` or `pending`, or when the only line that
+is not is the one described next.** Anything else under **Needs your attention** is a
+real finding: it says what was found, what was expected and what to do. Lines under
+**For information** need nothing now. (For scripts: it exits 0 when no check is a
+problem, including pending and for-information ones, 1 on a problem, 3 when something
+could not be checked.)
 
 - *A challenge on the agent paths,* if you left Bot Fight Mode on in step C.
+
+After a day of normal use, finish the pending step: [Re-enable Access
+verification](updating.md#re-enable-access-verification) from step 3, which lists any
+refusals and switches to enforce. Once it is done, verify ends with `The install works
+as the documentation describes.`
 
 A run repeated within a minute may report "could not check", because its test
 requests count against the dashboard's own rate limits. Run it again whenever

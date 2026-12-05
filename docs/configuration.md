@@ -365,7 +365,7 @@ updater, which restarts the stack).
 | [`kit`](#recovery-kit-scriptssetup-kit) | `BACKUP_AGE_RECIPIENT` only, and only while it is unset | a recipient that is set, in any spelling | 0 done; 1 refused or failed (nothing written); 2 usage; 130 interrupted |
 | [`export`](#move-to-another-machine-scriptssetup-export-and-import) | one new encrypted bundle file, mode 0600 | the install (it only reads); a file already at the bundle's path | 0 done; 1 refused or failed (no bundle kept); 2 usage |
 | [`import`](#move-to-another-machine-scriptssetup-export-and-import) | the bundle's files into this deploy directory, after the old-host check | any file that exists (a difference is a conflict, and nothing is written); it never runs `migrate` | 0 done or nothing to do; 1 refused or failed; 2 usage |
-| [`verify`](#check-the-install-scriptssetup-verify) | nothing | anything | 0 every check ok; 1 a problem; 2 usage; 3 no problem, but something could not be checked |
+| [`verify`](#check-the-install-scriptssetup-verify) | nothing | anything | 0 no problem (every check ok, pending or for information); 1 a problem; 2 usage; 3 no problem, but something could not be checked |
 | `install-units` | the two updater units under `/etc/systemd/system`, and the timer turned on only if you say yes | a unit that differs from the one it would write (reported) | 0 done; 1 refused |
 
 ## Setup preview (`dashboard setup --dry-run`)
@@ -988,9 +988,11 @@ runs with the deploy directory mounted read-only.
   Whether the sign-in group and its place in the allow policy still exist in
   Cloudflare is what `scripts/setup preview` shows: verify carries no Cloudflare token.
 - **Never changes:** anything, on the host, in Cloudflare or in Discord.
-- **Exit codes:** 0 every check ok; 1 a problem; 2 usage; 3 no problem, but something
-  could not be checked. Each item under "Needs your attention" says what was found,
-  what was expected and what to do.
+- **Exit codes:** 0 no problem (every check ok, pending or for information); 1 a
+  problem; 2 usage; 3 no problem, but something could not be checked. Each item under
+  "Needs your attention" says what was found, what was expected and what to do. A
+  `pending` item (Access report mode, until it is switched to enforce) is a step still to
+  take, and items under "For information" need nothing now; neither changes the exit code.
 
 ## Recovery kit (`scripts/setup kit`)
 
