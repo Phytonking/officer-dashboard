@@ -175,7 +175,7 @@ test('the Advanced summary and the backup form use plain words, the daily hour a
   await mockSettings(page, 'owner');
   await page.goto('/settings#backups');
   const advanced = page.locator('#advanced button');
-  await expect(advanced).toContainText('Drive not connected');
+  await expect(advanced).toContainText('Drive not set up');
   await expect(advanced).toContainText('D1 backups daily');
   await expect(advanced).toContainText('Drive copies monthly');
   await expect(advanced).not.toContainText('missing');
@@ -183,8 +183,8 @@ test('the Advanced summary and the backup form use plain words, the daily hour a
   await expect(d1.locator('option[value=daily]')).toHaveText('Daily at 17:00 UTC');
   await expect(d1).toHaveAccessibleDescription(/daily backup runs at 17:00 UTC/);
   const warning = page.locator('[data-backup-drive-missing]');
-  await expect(warning).toContainText('No Google Drive account is connected');
-  await expect(warning.getByRole('link', { name: 'Connect Google Drive' })).toHaveAttribute('href', '#drive');
+  await expect(warning).toContainText('Google Drive is not set up');
+  await expect(warning.getByRole('link', { name: 'Set up Google Drive' })).toHaveAttribute('href', '#drive');
   await page.getByLabel('Google Drive copies').selectOption('off');
   await expect(warning).toHaveCount(0);
   await d1.selectOption('hourly');
@@ -280,3 +280,48 @@ test('sections nested in Advanced use h3 under its h2', async ({ page }) => {
   expect(await page.locator('#advanced-panel h2').evaluateAll((hs) => hs.filter((h) => !h.closest('dialog')).length)).toBe(0);
 });
 
+test('a link keeps open sections open and a fragment wins over a Google sign-in return', async ({ page }) => {
+  await mockSettings(page, 'owner');
+  await page.goto('/settings?google=connected#advanced');
+  const advanced = page.locator('#advanced button');
+  const calendar = page.locator('#calendar button');
+  const teams = page.locator('#teams button');
+  await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+  await expect(calendar).toHaveAttribute('aria-expanded', 'false');
+  await teams.click();
+  await page.locator('[data-backup-drive-missing] a').click();
+  await expect(page).toHaveURL(/#drive$/);
+  await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+  await expect(teams).toHaveAttribute('aria-expanded', 'true');
+  await expect(calendar).toHaveAttribute('aria-expanded', 'false');
+  await page.goto('/settings?reload=1#discord-webhook');
+  await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+});
+
+test('a backup schedule save refreshes the install status', async ({ page }) => {
+  const requests = await mockSettings(page, 'manager');
+  await page.route('**/api/settings/backups', (route) =>
+    route.fulfill({ json: { d1Schedule: route.request().method() === 'PUT' ? 'hourly' : 'daily', d1UtcHour: 17, driveSchedule: 'monthly' } }));
+  await page.goto('/settings#backups');
+  await page.getByLabel('Cloudflare D1 backups').selectOption('hourly');
+  const before = requests.filter((path) => path === '/api/setup/status').length;
+  await page.getByRole('button', { name: 'Save backup schedule' }).click();
+  await expect(page.getByText('Backup schedule saved.')).toBeVisible();
+  await expect.poll(() => requests.filter((path) => path === '/api/setup/status').length).toBeGreaterThan(before);
+});
+
+test('a Drive that needs attention is not reported as missing', async ({ page }) => {
+  await mockSettings(page, 'owner');
+  await page.route('**/api/setup/status', (route) => route.fulfill({ json: {
+    integrations: [{ key: 'drive', label: 'Google Drive', state: 'error', action: 'connect', detail: 'Reconnect.', docs: 'https://example.org' }], steps: [] } }));
+  await page.goto('/settings#backups');
+  await expect(page.locator('[data-backup-drive-missing]')).toContainText('Google Drive needs attention');
+});
+
+test('an Advanced link tells someone without Manage connections why it shows nothing more', async ({ page }) => {
+  await mockSettings(page, 'officer');
+  await page.goto('/setup#org-calendar');
+  await expect(page.locator('[data-advanced-needs-permission]')).toContainText('require Manage connections');
+  await page.goto('/settings?reload=1#advanced');
+  await expect(page.locator('[data-advanced-needs-permission]')).toHaveCount(0);
+});
