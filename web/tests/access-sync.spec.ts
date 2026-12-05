@@ -96,6 +96,9 @@ async function mockSync(
   return sent;
 }
 
+/** Whether a request was sent by a page at `path` (its Referer; the server's policy is same-origin). */
+const fromPage = (referer: string | null, path: string) => !!referer && new URL(referer).pathname.replace(/\/$/, '') === path;
+
 /** Where the Cloudflare access panel lives. */
 const PANEL = '/settings#sign-in-list';
 const line = (page: Page) => page.locator('[data-access-sync-attention]');
@@ -107,7 +110,9 @@ test.afterEach(async ({ page }) => {
 test('with the sync not configured, a coordinator sees it off and nothing claims to change Cloudflare', async ({ page }) => {
   const errors = watchErrors(page);
   await devLogin(page, 'coordinator');
-  const status = page.waitForResponse((r) => r.url().endsWith('/api/admin/access-sync'));
+  // Only the Officers page's own read: the page devLogin left may still be answering its
+  // Settings nav count, and that response's body is gone once the browser navigates away.
+  const status = page.waitForResponse(async (r) => r.url().endsWith('/api/admin/access-sync') && fromPage(await r.request().headerValue('referer'), '/officers'));
   await page.goto('/officers');
   const body = AccessSyncStatus.parse(await (await status).json());
   expect(body.configured).toBe(false);
