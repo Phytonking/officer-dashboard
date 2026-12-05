@@ -408,9 +408,10 @@ How it stays safe:
   counts at least four emails: with one to three people, turning one off goes through on its
   own, but a second within 24 hours, or emptying the group, waits for approval.
 - An email in the group that the dashboard didn't record (for example after a database restore)
-  is never removed by the dashboard on its own. The Officers page lists it under **Still in the
-  group, not managed by the dashboard**, marks the person **Still in Cloudflare: remove by hand**,
-  and sends an alert: remove it in Cloudflare yourself, or an owner can
+  is never removed by the dashboard on its own. The **Cloudflare access** panel (Settings →
+  Advanced → Cloudflare connectors) lists it under **Still in the group, not managed by the
+  dashboard**, the Officers page marks the person **Still in Cloudflare: remove by hand**, and
+  the dashboard sends an alert: remove it in Cloudflare yourself, or an owner can
   [take it over](#take-over-emails-after-a-restore).
 - Every write is read back. Anything unexpected **pauses** the sync and sends an alert; it never
   writes a second time to fix a surprise.
@@ -595,8 +596,8 @@ Fill in each officer's **School email** on the Officers page first: the **Cloudf
 in Settings → Advanced → Cloudflare connectors counts who still has no sign-in email. People with no email are left alone, and Cloudflare stays managed
 by hand for them.
 
-The first pass after you turn it on is a preview. As an owner (or with **Approve sign-in changes**), open **Cloudflare access** on the
-Officers page, check who it would add (emails from invites, and addresses that look like another
+The first pass after you turn it on is a preview. As an owner (or with **Approve sign-in changes**), open **Cloudflare access** in
+Settings → Advanced → Cloudflare connectors, under the sign-in list, check who it would add (emails from invites, and addresses that look like another
 person's alias, are marked), and press **Start syncing**. Inviting someone always needs their
 school email.
 
@@ -606,9 +607,9 @@ Cloudflare's sign-in page says a code was sent whether or not the email is allow
 can mean refused or not delivered. Check in this order (all read-only):
 
 1. **Is the email in the dashboard's group?** Zero Trust → Access controls → Rule groups →
-   **Officer Dashboard sign-in emails** (its ID is the one on the Officers page,
-   `CLOUDFLARE_ACCESS_SYNC_GROUP_ID`). The Officers page lists invite emails under **Granted
-   through invites** once a pass has written them and read them back. If an email is listed there
+   **Officer Dashboard sign-in emails** (its ID is the one in the **Cloudflare access** panel in
+   Settings → Advanced → Cloudflare connectors, `CLOUDFLARE_ACCESS_SYNC_GROUP_ID`). That panel
+   lists invite emails under **Granted through invites** once a pass has written them and read them back. If an email is listed there
    but not in the group, someone removed it after it was added: the next pass lists it under
    **Removed in Cloudflare by hand** (the dashboard never puts it back on its own; **Restore access** does).
 2. **Does the Officer Dashboard application let that group in?** Its Allow policy must include
